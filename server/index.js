@@ -8,7 +8,7 @@ import * as webpushNS from 'web-push'
 const webpush = webpushNS.default ?? webpushNS
 import cors from 'cors'
 import helmet from 'helmet'
-import rateLimit from 'express-rate-limit'
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { getDb, saveDb, resetDb, DB_PATH } from './db.js'
@@ -44,7 +44,7 @@ const loginLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `${req.ip}|${req.body?.nationalId ?? ''}`,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}|${req.body?.nationalId ?? ''}`,
   message: { error: 'محاولات كتير، جرّب تاني بعد ربع ساعة.' },
 })
 const writeLimiter = rateLimit({
