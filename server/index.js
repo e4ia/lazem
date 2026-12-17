@@ -16,7 +16,10 @@ import { hashPasswordAsync } from './seed.js'
 import { SECTORS, EMERGENCY, REDEEM_OPTIONS, POINTS_TABLE, REPORT_POINTS } from './catalog.js'
 import { DEMO_MODE, ECONOMY, isDemoAccount, DEMO_IDENTITIES } from './shared.js'
 import { assessCase } from './case-helper.js'
-import { getAgency, canWorkReport } from './agencies.js'
+import { getAgency, canWorkReport, agencyList } from './agencies.js'
+import { sanitizePhoto, sanitizeAvatar } from './images.js'
+import { encryptSecret, decryptSecret } from './secrets.js'
+import { validPushEndpoint, validPushKeys, MAX_PUSH_SUBSCRIPTIONS } from './push.js'
 import { activeRestriction, nextQualityThreshold, qualityAction } from './report-quality.js'
 import { touristCredential, validFixturePhoto } from './tourist-enrollment.js'
 import { LANDMARKS, PLACES, EMBASSIES, ORIGINS, LANGUAGES, STAY_PLANS } from './tourist.js'
@@ -32,6 +35,17 @@ const PORT = process.env.PORT || 8787
 app.disable('x-powered-by')
 app.use(helmet()) // هيدرات أمان قياسية (CSP، nosniff، frameguard…)
 
+// خلف بروكسي (Nginx/Cloudflare) لازم تفعّل TRUST_PROXY=1 عشان تحديد المعدّل يشوف IP الحقيقي.
+// من غيرها req.ip هو عنوان البروكسي، وكل الناس بتتحسب عميل واحد. ممنوع نثق في X-Forwarded-For من غير ده.
+app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false)
+
+// ردود الـ API فيها بيانات حساب — ممنوع أي كاش (متصفح، بروكسي، أو قرص)
+app.use((_req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  res.set('Pragma', 'no-cache')
+  next()
+})
+
 // CORS: قايمة أصول محددة من البيئة، ومفيش أصل افتراضيًا (الفرونت بيكلم الـ API من نفس الأصل أو من الـ proxy)
 const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean)
 app.use(cors({
@@ -40,10 +54,13 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization'],
 }))
 
+// مقياس حدود المعدّل — للتشغيل المحلي والاختبارات بس (افتراضي ١ = الحدود الحقيقية)
+const LIMIT_SCALE = Math.max(1, Number(process.env.LAZEM_RATE_LIMIT_SCALE || 1) || 1)
+
 // حد لعدد المحاولات: تسجيل الدخول/التسجيل، وأي كتابة
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 10 * LIMIT_SCALE,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => `${ipKeyGenerator(req.ip)}|${String(req.body?.nationalId ?? '').slice(0, 32).trim().toUpperCase()}`,
@@ -51,41 +68,85 @@ const loginLimiter = rateLimit({
 })
 const accountIpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 40,
+  max: 40 * LIMIT_SCALE,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'محاولات كتير، جرّب تاني بعد ربع ساعة.' },
 })
+// حد تاني مربوط بالحساب نفسه (مش بالشبكة): محاولات موزّعة على شبكات كتير
+// بتقف عند الحساب الواحد. النجاح مش بيتحسب، فمش بيمنع صاحب الحساب من الاستخدام العادي.
+const accountLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30 * LIMIT_SCALE,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => 'acct|' + String(req.body?.nationalId ?? '').slice(0, 32).trim().toUpperCase(),
+  message: { error: 'محاولات كتير على الحساب ده، جرّب تاني بعد ربع ساعة.' },
+})
+// سقف عام للـ API كله — بيمنع الغرق حتى على المسارات اللي مفيهاش حد خاص
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 240 * LIMIT_SCALE,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'طلبات كتير في وقت قصير، استنى شوية.' },
+})
+app.use('/api', apiLimiter)
 const writeLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 20,
+  max: 20 * LIMIT_SCALE,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'طلبات كتير في وقت قصير، استنى شوية.' },
 })
 
-// Reject excess signup requests before parsing bytes; passport uploads have their own body cap.
-const parseJson = express.json({ limit: '10mb' })
+// الطلبات العادية صغيرة. المسارات اللي بترفع صورة ليها سقف أكبر بمحدودية،
+// وأي مسار تاني أكبر من 256 كيلوبايت بيترفض قبل ما يتقرأ في الذاكرة.
+const PHOTO_ROUTES = new Set([
+  '/api/reports', '/api/profile', '/api/initiatives', '/api/suggestions', '/api/tourist/identify',
+])
+const parseJson = express.json({ limit: '256kb' })
+const parsePhotoJson = express.json({ limit: '5mb' })
 const parseTouristJson = express.json({ limit: '3mb' })
 app.use('/api/auth/tourist/signup', accountIpLimiter)
-app.use((req, res, next) => (req.path === '/api/auth/tourist/signup' ? parseTouristJson : parseJson)(req, res, next))
+app.use((req, res, next) => {
+  const parser = req.path === '/api/auth/tourist/signup'
+    ? parseTouristJson
+    : PHOTO_ROUTES.has(req.path) ? parsePhotoJson : parseJson
+  return parser(req, res, next)
+})
 
 const db = getDb()
 // إعدادات سرية على السيرفر بس (مفتاح الذكاء الاصطناعي) — مفيش أي مسار بيرجّعه للفرونت
 if (!db.config) db.config = { aiKey: null }
 // قواعد بيانات قديمة من غير الجداول الجديدة — بنضيفها فاضية بدل ما السيرفر يقع
 if (!db.tickets) db.tickets = []
+if (!db.staffApplications) db.staffApplications = []
+if (!db.schools) db.schools = []
 if (!db.meta) db.meta = { seededAt: null }
 
 // ---------- helpers ----------
 
+// البيانات الحساسة بترجع مقنّعة افتراضيًا: الرقم القومي والتليفون مش كاملين في أي رد عادي.
+// القيم الكاملة ليها مسار لوحده بيطلب تأكيد كلمة المرور (/api/account/identity).
+const maskNationalId = (id) => {
+  const value = String(id || '')
+  if (value.length < 8) return value
+  return value.slice(0, 4) + '•'.repeat(Math.max(4, value.length - 6)) + value.slice(-2)
+}
+const maskPhone = (phone) => {
+  const value = String(phone || '')
+  if (value.length < 6) return value
+  return `${value.slice(0, 3)}•••••${value.slice(-2)}`
+}
 const publicUser = (u) => ({
   id: u.id,
   name: u.name,
   username: u.username,
-  nationalId: u.touristIdDigest ? '' : u.nationalId,
+  nationalId: u.touristIdDigest ? '' : maskNationalId(u.nationalId),
   countryCode: u.countryCode ?? null,
-  phone: u.phone,
+  phone: maskPhone(u.phone),
   email: u.email,
   role: u.role,
   sector: u.sector,
@@ -164,15 +225,67 @@ function requireRole(...roles) {
     roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'مش مسموح للدور ده.' })
 }
 
-function newSession(user) {
+// اسم الجهاز من User-Agent — للعرض في شاشة الأجهزة بس
+function deviceLabel(req) {
+  const ua = String(req?.headers?.['user-agent'] ?? '')
+  const type = /iPad|Tablet/i.test(ua) ? 'tablet' : /Mobile|Android|iPhone/i.test(ua) ? 'phone' : 'laptop'
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /Firefox\//.test(ua) ? 'Firefox' : 'متصفح'
+  const os = /iPhone|iPad|iOS/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : ''
+  return { name: [browser, os].filter(Boolean).join(' · '), type }
+}
+
+const MAX_DEVICES = 10
+
+function newSession(user, req) {
   const token = crypto.randomBytes(32).toString('base64url')
-  db.sessions[sessionKey(token)] = {
+  const key = sessionKey(token)
+  // كل جلسة مربوطة بصف جهاز، وتسجيل خروج الجهاز بيبطّل الجلسة نفسها
+  const label = deviceLabel(req)
+  db.devices.filter((d) => d.userId === user.id).forEach((d) => { d.current = false })
+  const device = {
+    id: 'd_' + crypto.randomUUID().slice(0, 8),
     userId: user.id,
+    name: label.name || 'جهاز',
+    type: label.type,
+    city: '',
+    lastActiveAt: new Date().toISOString(),
+    current: true,
+    sessionKey: key,
+  }
+  db.devices.push(device)
+
+  // تنضيف: الأجهزة اللي جلساتها انتهت بتتشال، وباقي الحساب بيفضل بحد أقصى ١٠ أجهزة
+  const alive = (d) => !!d.sessionKey && !!db.sessions[d.sessionKey] && db.sessions[d.sessionKey].expiresAt > Date.now()
+  db.devices = db.devices.filter((d) => d.userId !== user.id || d.id === device.id || alive(d) || !d.sessionKey)
+  const mine = db.devices.filter((d) => d.userId === user.id)
+  if (mine.length > MAX_DEVICES) {
+    const removable = mine.filter((d) => d.id !== device.id).sort((a, b) => String(a.lastActiveAt).localeCompare(String(b.lastActiveAt)))
+    const drop = new Set(removable.slice(0, mine.length - MAX_DEVICES).map((d) => d.id))
+    db.devices = db.devices.filter((d) => !drop.has(d.id))
+  }
+
+  db.sessions[key] = {
+    userId: user.id,
+    deviceId: device.id,
     createdAt: Date.now(),
     expiresAt: Date.now() + SESSION_TTL_MS,
   }
   saveDb()
   return token
+}
+
+// بطلان جلسة: بنشيل الجلسة والجهاز والاشتراكات المرتبطة بيها
+function revokeSession(key) {
+  if (!key) return false
+  const session = db.sessions[key]
+  if (!session) return false
+  delete db.sessions[key]
+  db.devices = db.devices.filter((d) => d.sessionKey !== key)
+  const owner = db.users.find((u) => u.id === session.userId)
+  if (owner?.pushSubscriptions) {
+    owner.pushSubscriptions = owner.pushSubscriptions.filter((s) => s.sessionKey !== key)
+  }
+  return true
 }
 
 // لو اتبعت id ثابت، الحركة بتتسجل مرة واحدة بس (idempotent) — مهم لفلوس النقاط
@@ -194,11 +307,14 @@ function addTransaction(user, title, points, id) {
 function ensureVapid() {
   db.config = db.config || {}
   if (!db.config.vapid) {
-    db.config.vapid = webpush.generateVAPIDKeys()
+    const keys = webpush.generateVAPIDKeys()
+    db.config.vapid = { publicKey: keys.publicKey, privateKey: encryptSecret(keys.privateKey) }
     saveDb()
   }
-  webpush.setVapidDetails('mailto:demo@lazem.local', db.config.vapid.publicKey, db.config.vapid.privateKey)
-  return db.config.vapid
+  const privateKey = decryptSecret(db.config.vapid.privateKey)
+  if (!privateKey) throw new Error('VAPID private key unavailable')
+  webpush.setVapidDetails('mailto:demo@lazem.local', db.config.vapid.publicKey, privateKey)
+  return { publicKey: db.config.vapid.publicKey }
 }
 
 function pushText(template, vars) {
@@ -220,8 +336,14 @@ async function sendPush(userId, title, body, vars, image) {
     actionLabel: 'تعلّم كمقروء',
   })
   for (const sub of [...subs]) {
+    // العنوان لازم يكون مزود إشعارات معروف، وإلا مش بنعمل أي طلب خارجي
+    if (!validPushEndpoint(sub.endpoint) || !validPushKeys(sub.keys)) {
+      target.pushSubscriptions = (target.pushSubscriptions ?? []).filter((s) => s.endpoint !== sub.endpoint)
+      saveDb()
+      continue
+    }
     try {
-      await webpush.sendNotification(sub, payload)
+      await webpush.sendNotification(sub, payload, { TTL: 300, timeout: 5000 })
     } catch (err) {
       // الاشتراك مات (المستخدم مسح بيانات المتصفح أو الأبلكيشن) — بنشيله
       if (err?.statusCode === 404 || err?.statusCode === 410) {
@@ -256,10 +378,14 @@ function notify(userId, title, body, category = 'reports', vars = null, extra = 
 
 function reportFor(report, viewer) {
   const owner = db.users.find((u) => u.id === report.userId)
-  const withOwner = { ...report, ownerName: owner?.name ?? 'مواطن', ownerPhone: owner?.phone ?? '' }
-  // المواطن بيشوف بياناته هو بس، الموظف بيشوف بيانات صاحب البلاغ
-  if (viewer.role !== 'staff') delete withOwner.ownerPhone
-  if (viewer.role !== 'staff' && viewer.id !== report.userId) delete withOwner.quality
+  const isOwner = viewer.id === report.userId
+  const isStaff = viewer.role === 'staff'
+  // صاحب البلاغ بيشوف بياناته هو. الموظف بيشوف اسمه وتليفونه بس لو صاحب البلاغ
+  // فعّل «إظهار اسمي في البلاغات» في الخصوصية؛ غير كده بيظهر «مواطن» من غير تليفون.
+  const sharedIdentity = isOwner || (isStaff && owner?.settings?.privacy?.showNameInReports === true)
+  const withOwner = { ...report, ownerName: sharedIdentity ? (owner?.name ?? 'مواطن') : 'مواطن' }
+  if (sharedIdentity) withOwner.ownerPhone = owner?.phone ?? ''
+  if (!isOwner && !isStaff) delete withOwner.quality
   return withOwner
 }
 
@@ -320,7 +446,24 @@ function findClusters(reports) {
 
 app.get('/api/auth/options', (_req, res) => res.json({ demo: DEMO_MODE, touristEnrollment: DEMO_MODE }))
 
-app.post('/api/auth/signup', accountIpLimiter, loginLimiter, async (req, res, next) => {
+// التسجيل بقى على مرحلتين: الحساب بيتعمل «معلّق» من غير جلسة، وبعد تأكيد رقم الموبايل
+// بكود OTP بتتفتح الجلسة. مفيش أي بيانات دولة (رقم قومي) بتاخد صلاحية أو جلسة من غير تأكيد،
+// والرد واحد ثابت للجديد والمسجّل — مفيش إشارة تكشف إن رقمًا قوميًا معيّن عنده حساب.
+const PASSWORD_MIN = 12
+
+function pendingSignupReply(res, phone) {
+  return res.json({
+    pending: true,
+    phone: maskPhone(phone),
+    expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
+    maxAttempts: OTP_MAX_ATTEMPTS,
+    cooldownSeconds: Math.round(OTP_COOLDOWN_MS / 1000),
+    channel: DEMO_MODE ? 'demo-on-screen' : 'sms',
+    message: 'لو البيانات دي جديدة، بعتنالك كود تأكيد على رقم الموبايل. الحساب مش هيفتح قبل ما تتأكد من الرقم.',
+  })
+}
+
+app.post('/api/auth/signup', accountIpLimiter, loginLimiter, accountLimiter, async (req, res, next) => {
   const { nationalId, phone, email, password, username } = req.body || {}
   if (![nationalId, phone, email, password, username].every((value) => typeof value === 'string') ||
       !/^[23]\d{13}$/.test(nationalId) || Object.hasOwn(DEMO_IDENTITIES, nationalId)) {
@@ -328,23 +471,82 @@ app.post('/api/auth/signup', accountIpLimiter, loginLimiter, async (req, res, ne
   }
   if (!/^01[0125]\d{8}$/.test(phone)) return res.status(400).json({ error: 'رقم الموبايل غير صحيح.' })
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: 'الإيميل غير صحيح.' })
-  if (password.length < 6 || password.length > 128) return res.status(400).json({ error: 'كلمة المرور من ٦ إلى ١٢٨ حرف.' })
+  if (password.length < PASSWORD_MIN || password.length > 128) return res.status(400).json({ error: `كلمة المرور من ${PASSWORD_MIN} إلى ١٢٨ حرف.` })
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'اسم المستخدم غير صحيح.' })
 
   try {
+    // رقم مسجل بالفعل (حتى لو لسه معلّق): نفس الرد العام، ومن غير أي كود — عشان محدش ياخد حساب حد تاني
+    if (db.users.some((u) => u.nationalId === nationalId)) return pendingSignupReply(res, phone)
+    if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      return res.status(409).json({ error: 'اسم المستخدم محجوز، جرّب غيره.' })
+    }
+
     const salt = crypto.randomBytes(16).toString('hex')
     const credentials = await hashPasswordAsync(password, salt)
-    if (db.users.some((u) => u.nationalId === nationalId)) return res.status(409).json({ error: 'الرقم القومي مسجل بالفعل.' })
-    if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) return res.status(409).json({ error: 'اسم المستخدم محجوز، جرّب غيره.' })
     const user = {
       id: 'u_' + crypto.randomUUID(), name: 'مستخدم لازم', nationalId, phone, email, username,
       role: 'citizen', sector: null, points: 0, governorate: null, ...credentials,
-      ...(DEMO_MODE ? { demoFixture: true } : {}), createdAt: new Date().toISOString(),
+      pendingSignup: true, verified: false, createdAt: new Date().toISOString(),
+      ...(DEMO_MODE ? { demoFixture: true } : {}),
     }
     db.users.push(user)
-    addTransaction(user, 'رصيد ترحيبي من مبادرة لازم', ECONOMY.welcome)
-    notify(user.id, 'أهلاً بيك في لازم', 'حسابك اتسجل بالرقم القومي. أكّد رقم موبايلك برمز OTP من الإعدادات عشان تستبدل نقاطك. ابدأ بأول بلاغ واكسب نقاط.', 'account')
-    res.json({ token: newSession(user), user: publicUser(user) })
+    const issued = issueOtpCode(user.id)
+    saveDb()
+    res.json({
+      pending: true,
+      phone: maskPhone(phone),
+      expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
+      maxAttempts: OTP_MAX_ATTEMPTS,
+      cooldownSeconds: Math.round(OTP_COOLDOWN_MS / 1000),
+      channel: DEMO_MODE ? 'demo-on-screen' : 'sms',
+      demoCode: issued?.demoCode,
+      message: 'بعتنالك كود تأكيد على رقم الموبايل. الحساب مش هيفتح قبل ما تتأكد من الرقم.',
+    })
+  } catch (err) { next(err) }
+})
+
+// إعادة إرسال كود التسجيل — نفس الرد العام دايمًا
+app.post('/api/auth/signup/resend', accountIpLimiter, (req, res) => {
+  const nationalId = String(req.body?.nationalId ?? '').trim()
+  const user = db.users.find((u) => u.nationalId === nationalId && u.pendingSignup === true)
+  if (!user) return pendingSignupReply(res, '')
+  const issued = issueOtpCode(user.id)
+  if (issued?.error) return res.status(429).json({ error: issued.error })
+  saveDb()
+  return res.json({
+    pending: true,
+    phone: maskPhone(user.phone),
+    expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
+    maxAttempts: OTP_MAX_ATTEMPTS,
+    cooldownSeconds: Math.round(OTP_COOLDOWN_MS / 1000),
+    channel: DEMO_MODE ? 'demo-on-screen' : 'sms',
+    demoCode: issued.demoCode,
+    message: 'بعتنا كود جديد. الحساب مش هيفتح قبل ما تتأكد من الرقم.',
+  })
+})
+
+// تأكيد كود التسجيل — أول لحظة بيتفتح فيها الحساب
+app.post('/api/auth/signup/verify', accountIpLimiter, loginLimiter, async (req, res, next) => {
+  const nationalId = String(req.body?.nationalId ?? '').trim()
+  const code = String(req.body?.code ?? '').replace(/\s/g, '')
+  if (!/^[23]\d{13}$/.test(nationalId)) return res.status(400).json({ error: 'اكتب الرقم القومي تاني.' })
+  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'اكتب الكود ٦ أرقام.' })
+
+  const user = db.users.find((u) => u.nationalId === nationalId && u.pendingSignup === true)
+  if (!user) return res.status(400).json({ error: 'مفيش تسجيل مستني تأكيد للرقم ده. اطلب كود جديد.' })
+
+  const result = consumeOtpCode(user.id, code)
+  if (!result.ok) return res.status(result.status ?? 400).json({ error: result.error })
+
+  delete user.pendingSignup
+  user.verified = true
+  user.verifiedAt = new Date().toISOString()
+  // الرصيد الترحيبي بيتصرف مرة واحدة بعد التأكيد (مفتاح ثابت يمنع التكرار)
+  addTransaction(user, 'رصيد ترحيبي من مبادرة لازم', ECONOMY.welcome, `tx_welcome_${user.id}`)
+  notify(user.id, 'أهلاً بيك في لازم', 'حسابك اتأكد برقم موبايلك. ابدأ بأول بلاغ واكسب نقاط.', 'account')
+  saveDb()
+  try {
+    res.json({ token: newSession(user, req), user: publicUser(user) })
   } catch (err) { next(err) }
 })
 
@@ -374,11 +576,11 @@ if (DEMO_MODE) app.post('/api/auth/tourist/signup', loginLimiter, async (req, re
     }
     db.users.push(user)
     addTransaction(user, 'رصيد ترحيبي من مبادرة لازم', ECONOMY.welcome)
-    res.json({ token: newSession(user), user: publicUser(user) })
+    res.json({ token: newSession(user, req), user: publicUser(user) })
   } catch (err) { next(err) }
 })
 
-app.post('/api/auth/login', accountIpLimiter, loginLimiter, async (req, res, next) => {
+app.post('/api/auth/login', accountIpLimiter, accountLimiter, loginLimiter, async (req, res, next) => {
   const { nationalId, countryCode, password } = req.body || {}
   const fail = () => res.status(401).json({ error: 'رقم الهوية أو كلمة المرور غير صحيحة.' })
   if (typeof nationalId !== 'string' || nationalId.length > 24 || typeof password !== 'string' || password.length > 128) return fail()
@@ -399,6 +601,14 @@ app.post('/api/auth/login', accountIpLimiter, loginLimiter, async (req, res, nex
   const a = Buffer.from(credentials.hash, 'hex')
   const b = Buffer.from(user.hash, 'hex')
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return fail()
+  // حساب لسه مستني تأكيد رقم الموبايل: مفيش جلسة قبل التأكيد
+  if (user.pendingSignup) {
+    return res.status(403).json({
+      error: 'حسابك مستني تأكيد رقم الموبايل. اكتب الكود اللي وصلك.',
+      pendingVerification: true,
+      phone: maskPhone(user.phone),
+    })
+  }
   const restriction = activeRestriction(user)
   if (restriction) return rejectRestricted(res, restriction)
 
@@ -406,12 +616,15 @@ app.post('/api/auth/login', accountIpLimiter, loginLimiter, async (req, res, nex
   if (user.twoFactor) {
     const code = String(req.body?.code ?? '').replace(/\s/g, '')
     if (!code) return res.status(401).json({ error: 'اكتب كود التحقق من تطبيق المصادقة.', twoFactor: true })
-    if (!verifyTotp(user.totpSecret, code)) {
+    const step = verifyTotp(decryptSecret(user.totpSecret), code, user.totpLastStep ?? 0)
+    if (!step) {
       return res.status(401).json({ error: 'كود التحقق غلط أو انتهت مدته.', twoFactor: true })
     }
+    // الكود المستخدم ما يتستعملش تاني
+    user.totpLastStep = step
   }
 
-  res.json({ token: newSession(user), user: publicUser(user) })
+  res.json({ token: newSession(user, req), user: publicUser(user) })
 })
 
 // دخول تجريبي سريع للجنة التحكيم — بيشتغل بس لو DEMO_LOGIN=1
@@ -437,7 +650,7 @@ if (DEMO_MODE) app.post('/api/auth/demo', accountIpLimiter, (req, res) => {
     }
     const restriction = activeRestriction(user)
     if (restriction) return rejectRestricted(res, restriction)
-    return res.json({ token: newSession(user), user: publicUser(user) })
+    return res.json({ token: newSession(user, req), user: publicUser(user) })
   }
   const user = role === 'staff'
     ? db.users.find((u) => u.role === 'staff' && u.sector === 'local' && u.agencyId == null && isDemoAccount(u))
@@ -447,11 +660,12 @@ if (DEMO_MODE) app.post('/api/auth/demo', accountIpLimiter, (req, res) => {
   if (!user) return res.status(404).json({ error: 'مفيش حساب تجريبي للدور ده.' })
   const restriction = activeRestriction(user)
   if (restriction) return rejectRestricted(res, restriction)
-  res.json({ token: newSession(user), user: publicUser(user) })
+  res.json({ token: newSession(user, req), user: publicUser(user) })
 })
 
 app.post('/api/auth/logout', auth, (req, res) => {
-  delete db.sessions[req.sessionKey]
+  // الخروج بيبطّل الجلسة والجهاز والاشتراك المرتبط بيها — التوكن ما يفضلش صالح
+  revokeSession(req.sessionKey)
   saveDb()
   res.json({ ok: true })
 })
@@ -518,7 +732,7 @@ app.get('/api/bootstrap', auth, (req, res) => {
 
 // ---------- البلاغات ----------
 
-app.post('/api/reports', writeLimiter, auth, (req, res) => {
+app.post('/api/reports', writeLimiter, auth, async (req, res, next) => {
   const { agencyId, category, severity, title, description, address, lat, lng, photo, helperAnswers } = req.body || {}
   const agency = agencyId === undefined ? null : getAgency(agencyId)
   if (agencyId !== undefined && !agency) return res.status(400).json({ error: 'الجهة مش موجودة في الدليل.' })
@@ -540,10 +754,12 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
       nLat >= 22 && nLat <= 31.7 && nLng >= 24.7 && nLng <= 36.9
     if (!insideEgypt) return res.status(400).json({ error: 'الموقع لازم يكون جوه مصر.' })
   }
+  // الصورة بتتفك وتتعاد كتابتها على السيرفر (EXIF بيتشال والأبعاد بتتحدد)
+  let cleanPhoto = null
   if (photo) {
-    const okImage = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(String(photo))
-    if (!okImage) return res.status(400).json({ error: 'صيغة الصورة مش مدعومة.' })
-    if (String(photo).length > 4_000_000) return res.status(400).json({ error: 'الصورة كبيرة، جرّب صورة أصغر.' })
+    const clean = await sanitizePhoto(photo)
+    if (!clean.ok) return res.status(400).json({ error: 'الصورة مش مقبولة. جرّب صورة JPEG أو PNG أصغر.' })
+    cleanPhoto = clean.dataUrl
   }
 
   const assessment = helperAnswers == null ? null : assessCase(agency ? 'agency' : sector, severity, helperAnswers)
@@ -563,7 +779,7 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
     address,
     lat: lat == null ? null : Number(lat),
     lng: lat == null ? null : Number(lng),
-    photo: photo || null,
+    photo: cleanPhoto,
     status: 'review',
     // النقاط بتتحسب من شدة البلاغ على جدول ثابت
     points: assessment?.points ?? REPORT_POINTS[severity],
@@ -758,32 +974,38 @@ app.get('/api/dashboard', auth, (req, res) => {
   const base = { role: user.role, name: user.name, sector: user.sector }
 
   if (user.role === 'police') {
-    const open = db.securityReports.filter((r) => r.status === 'open')
+    // الشرطي بيشوف بلاغات وطلبات وحدته هو بس — مش كل الوحدات
+    const mine = (x) => !!user.station && x.station === user.station
+    const unitReports = db.securityReports.filter(mine)
+    const unitAssistance = db.assistance.filter(mine)
+    const open = unitReports.filter((r) => r.status === 'open')
     return res.json({
       ...base,
       station: user.station,
       rank: user.rank,
       stats: {
         open: open.length,
-        assistance: db.assistance.filter((a) => a.status === 'pending').length,
-        alerts: open.filter((r) => r.level === 'عالي').length + 1,
-        resolvedToday: db.securityReports.filter((r) => r.status === 'resolved').length,
+        assistance: unitAssistance.filter((a) => a.status === 'pending').length,
+        alerts: open.filter((r) => r.level === 'عالي').length,
+        resolvedToday: unitReports.filter((r) => r.status === 'resolved').length,
       },
-      reports: db.securityReports.slice().sort((a, b) => b.at.localeCompare(a.at)),
-      assistance: db.assistance,
+      reports: unitReports.slice().sort((a, b) => b.at.localeCompare(a.at)),
+      assistance: unitAssistance,
     })
   }
 
   if (user.role === 'teacher') {
-    const pending = db.classes.flatMap((c) => c.roster).filter((s) => s.pending > 0)
+    // المدرس بيشوف فصوله هو بس، ومينفعش يعتمد نقاط فصل تاني
+    const myClasses = db.classes.filter((c) => c.teacherId === user.id)
+    const pending = myClasses.flatMap((c) => c.roster).filter((s) => s.pending > 0)
     return res.json({
       ...base,
       school: user.school,
       subject: user.subject,
       teacherCode: user.teacherCode ?? null,
-      stats: { classes: db.classes.length, students: db.classes.reduce((n, c) => n + c.students, 0), pending: pending.length },
+      stats: { classes: myClasses.length, students: myClasses.reduce((n, c) => n + c.students, 0), pending: pending.length },
       // كل طالب في الفصل بيظهر بكوده ومستواه
-      classes: db.classes.map((c) => ({
+      classes: myClasses.map((c) => ({
         ...c,
         roster: c.roster.map((st) => ({ ...st, level: levelFor(st.points).name })),
       })),
@@ -870,7 +1092,8 @@ app.post('/api/dashboard/action', auth, (req, res) => {
   const user = req.user
 
   if (kind === 'approve-points' && user.role === 'teacher') {
-    for (const c of db.classes) {
+    // نقاط الفصول اللي المدرس مسؤول عنها بس
+    for (const c of db.classes.filter((cls) => cls.teacherId === user.id)) {
       const st = c.roster.find((x) => x.id === id)
       if (st) {
         if (st.pending <= 0) return res.status(400).json({ error: 'مفيش نقاط محتاجة اعتماد للطالب ده.' })
@@ -890,6 +1113,7 @@ app.post('/api/dashboard/action', auth, (req, res) => {
   if (kind === 'approve-assistance' && user.role === 'police') {
     const a = db.assistance.find((x) => x.id === id)
     if (!a) return res.status(404).json({ error: 'الطلب مش موجود.' })
+    if (!user.station || a.station !== user.station) return res.status(403).json({ error: 'الطلب ده مش في وحدة عملك.' })
     if (a.status !== 'pending') return res.status(400).json({ error: 'الطلب ده اتقفل خلاص.' })
     a.status = 'approved'
     a.approvedAt = new Date().toISOString()
@@ -901,6 +1125,7 @@ app.post('/api/dashboard/action', auth, (req, res) => {
   if (kind === 'close-report' && user.role === 'police') {
     const r = db.securityReports.find((x) => x.id === id)
     if (!r) return res.status(404).json({ error: 'البلاغ الأمني مش موجود.' })
+    if (!user.station || r.station !== user.station) return res.status(403).json({ error: 'البلاغ ده مش في وحدة عملك.' })
     r.status = 'resolved'
     r.resolvedAt = new Date().toISOString()
     saveDb()
@@ -928,7 +1153,7 @@ app.get('/api/profile', auth, (req, res) => {
 })
 
 // تعديل الصورة أو النبذة — بيتحفظ في db.json فبيفضل بعد إعادة التشغيل
-app.patch('/api/profile', auth, (req, res) => {
+app.patch('/api/profile', auth, async (req, res) => {
   const { name, bio, avatar } = req.body || {}
   const u = req.user
 
@@ -947,10 +1172,13 @@ app.patch('/api/profile', auth, (req, res) => {
   if (avatar !== undefined) {
     const value = String(avatar || '')
     const isPreset = AVATARS.includes(value)
-    const isUpload = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
-    if (value && !isPreset && !isUpload) return res.status(400).json({ error: 'صيغة الصورة مش مدعومة.' })
-    if (isUpload && value.length > 3_000_000) return res.status(400).json({ error: 'الصورة كبيرة، جرّب صورة أصغر.' })
-    u.avatar = value || null
+    if (value && !isPreset) {
+      const clean = await sanitizeAvatar(value)
+      if (!clean.ok) return res.status(400).json({ error: 'الصورة مش مقبولة. جرّب صورة JPEG أو PNG أصغر.' })
+      u.avatar = clean.dataUrl
+    } else {
+      u.avatar = value || null
+    }
   }
 
   saveDb()
@@ -959,7 +1187,7 @@ app.patch('/api/profile', auth, (req, res) => {
 
 // ---------- العيلة ----------
 
-const RELATIONS = ['أب', 'أم', 'ابن', 'بنت', 'أخ', 'أخت', 'جد', 'جدة']
+const RELATIONS = ['أب', 'أم', 'ابن', 'بنت', 'أخ', 'أخت', 'جد', 'جدة', 'قريب']
 // أماكن مبدئية بسيطة لأعضاء العيلة اللي بيتضافوا في الديمو (كلها جوه القاهرة والجيزة)
 const SPOTS = [
   { lat: 30.0502, lng: 31.2411, area: 'وسط البلد، القاهرة' },
@@ -990,7 +1218,9 @@ function memberView(m) {
 
 app.get('/api/family', auth, (req, res) => {
   const me = req.user
-  const links = db.family.filter((m) => m.ownerId === me.id)
+  // السجل المخفي هو طلب بعته انت ولسه مستني موافقة — مش بيظهر في قايمتك
+  // لحد ما الطرف التاني يوافق (عشان البحث برقم الموبايل ما يكشفش مين مسجل)
+  const links = db.family.filter((m) => m.ownerId === me.id && (!m.hidden || m.status === 'accepted'))
   const members = links
     .slice()
     .sort((a, b) => (a.status === b.status ? a.createdAt.localeCompare(b.createdAt) : a.status === 'accepted' ? -1 : 1))
@@ -1033,7 +1263,32 @@ app.get('/api/family', auth, (req, res) => {
   })
 })
 
-// ربط عضو جديد: بكود العيلة (بيتقبل على طول) أو برقم موبايل (بيبعت طلب موافقة)
+// ربط عضو جديد: بكود العيلة أو برقم موبايل. الاتنين بيعملوا طلب معلّق،
+// والربط ما بيتمش غير لما الطرف التاني يوافق — والموافقة بتفتح السجل عند الاتنين.
+const FAMILY_MAX = 20
+const FAMILY_PENDING_REPLY = 'لو الرقم ده مسجل في لازم، صاحبه هيوصله طلب الربط ويوافق عليه.'
+
+function familyRecord(owner, target, relation, requestedBy) {
+  const spot = SPOTS[db.family.filter((m) => m.ownerId === owner.id).length % SPOTS.length]
+  return {
+    id: 'fam_' + crypto.randomUUID().slice(0, 8),
+    ownerId: owner.id,
+    memberUserId: target.id,
+    name: target.name,
+    relation,
+    phone: target.phone,
+    status: 'pending',
+    requestedBy,
+    hidden: requestedBy === 'me',
+    avatar: target.avatar ?? null,
+    lat: spot.lat,
+    lng: spot.lng,
+    area: spot.area,
+    lastSeenAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+  }
+}
+
 app.post('/api/family/link', writeLimiter, auth, (req, res) => {
   const me = req.user
   const { method, value, relation } = req.body || {}
@@ -1041,6 +1296,9 @@ app.post('/api/family/link', writeLimiter, auth, (req, res) => {
   if (!RELATIONS.includes(relation)) return res.status(400).json({ error: 'اختار صلة القرابة.' })
 
   const links = db.family.filter((m) => m.ownerId === me.id)
+  if (links.filter((m) => m.status === 'accepted').length >= FAMILY_MAX) {
+    return res.status(400).json({ error: 'وصلت للحد الأقصى لأعضاء العيلة.' })
+  }
   let target = null
 
   if (method === 'code') {
@@ -1053,69 +1311,300 @@ app.post('/api/family/link', writeLimiter, auth, (req, res) => {
     if (links.some((m) => m.memberUserId === target.id)) return res.status(409).json({ error: 'العضو ده مربوط بعيلتك بالفعل.' })
   } else if (method === 'phone') {
     if (!/^01[0125]\d{8}$/.test(cleanValue)) return res.status(400).json({ error: 'رقم الموبايل غير صحيح.' })
+    if (cleanValue === me.phone) return res.status(400).json({ error: 'ده رقمك انت.' })
     target = db.users.find((u) => u.phone === cleanValue)
-    if (!target) return res.status(404).json({ error: 'الرقم ده مش مسجل في لازم. ابعتله كود عيلتك وسجّل برقمه.' })
-    if (target.id === me.id) return res.status(400).json({ error: 'ده رقمك انت.' })
-    if (links.some((m) => m.memberUserId === target.id)) return res.status(409).json({ error: 'العضو ده مربوط بعيلتك بالفعل.' })
+    if (target && links.some((m) => m.memberUserId === target.id)) return res.status(409).json({ error: 'العضو ده مربوط بعيلتك بالفعل.' })
+    // رد واحد ثابت سواء الرقم مسجل أو لأ — مفيش كشف لعضوية الأرقام
+    if (!target) return res.json({ pending: true, message: FAMILY_PENDING_REPLY })
   } else {
     return res.status(400).json({ error: 'اختار طريقة الربط.' })
   }
 
-  // كل ربط (بالكود أو بالموبايل) لازم موافقة الطرف التاني
-  const status = 'pending'
-  const spot = SPOTS[links.length % SPOTS.length]
-  const member = {
-    id: 'fam_' + crypto.randomUUID().slice(0, 8),
-    ownerId: me.id,
-    memberUserId: target.id,
-    name: target.name,
-    relation,
-    phone: target.phone,
-    status,
-    requestedBy: 'me',
-    avatar: target.avatar ?? null,
-    lat: spot.lat,
-    lng: spot.lng,
-    area: spot.area,
-    lastSeenAt: new Date().toISOString(),
-    createdAt: new Date().toISOString(),
-  }
-  db.family.push(member)
+  const outgoing = familyRecord(me, target, relation, 'me')
+  const incoming = familyRecord(target, me, 'قريب', 'them')
+  incoming.id = 'fam_' + crypto.randomUUID().slice(0, 8)
+  incoming.hidden = false
+  db.family.push(outgoing, incoming)
 
   notify(target.id, 'طلب ربط عيلة', '{0} بيطلب يربطك بعيلته على لازم. افتح «عيلتي» ووافق.', 'family', { 0: me.name })
   saveDb()
 
+  if (method === 'phone') return res.json({ pending: true, message: FAMILY_PENDING_REPLY })
   res.json({
-    member: memberView(member),
+    member: memberView(outgoing),
     message: 'بعتنا طلب ربط، مستنيين موافقة الطرف التاني.',
   })
 })
 
 // قبول أو رفض طلب جاي من الطرف التاني
 app.post('/api/family/:id/respond', auth, (req, res) => {
-  const member = db.family.find((m) => m.id === req.params.id && m.ownerId === req.user.id)
+  const me = req.user
+  const member = db.family.find((m) => m.id === req.params.id && m.ownerId === me.id)
   if (!member) return res.status(404).json({ error: 'العضو مش موجود في عيلتك.' })
   if (member.requestedBy !== 'them') return res.status(400).json({ error: 'الطلب ده انت اللي بعته.' })
 
+  const counterpart = member.memberUserId
+    ? db.family.find((m) => m.ownerId === member.memberUserId && m.memberUserId === me.id && m.status === 'pending')
+    : null
+
   if (req.body?.action === 'decline') {
-    db.family = db.family.filter((m) => m.id !== member.id)
+    // الرفض بيشيل الطلب من الطرفين
+    db.family = db.family.filter((m) => m.id !== member.id && (!counterpart || m.id !== counterpart.id))
     saveDb()
     return res.json({ removed: true, message: 'الطلب اترفض واتشال.' })
   }
+
+  const now = new Date().toISOString()
   member.status = 'accepted'
+  member.hidden = false
+  member.acceptedAt = now
+  // الموافقة بتفتح السجل عند الاتنين (مش عند اللي وافق بس)
+  if (counterpart) {
+    counterpart.status = 'accepted'
+    counterpart.hidden = false
+    counterpart.acceptedAt = now
+  } else if (member.memberUserId) {
+    const back = familyRecord({ id: member.memberUserId }, me, 'قريب', 'them')
+    back.status = 'accepted'
+    back.hidden = false
+    back.acceptedAt = now
+    db.family.push(back)
+  }
   saveDb()
-  res.json({ member: memberView(member), message: 'العضو بقى في عيلتك.' })
+  res.json({ member: memberView(member), message: 'العضو بقى في عيلتك، وهو كمان بقى شايفك.' })
 })
 
-// شيل عضو من العيلة (أو إلغاء طلب معلّق)
+// شيل عضو من العيلة (أو إلغاء طلب معلّق) — بيتشال من الطرفين
 app.post('/api/family/:id/remove', auth, (req, res) => {
-  const before = db.family.length
-  db.family = db.family.filter((m) => !(m.id === req.params.id && m.ownerId === req.user.id))
-  if (db.family.length === before) return res.status(404).json({ error: 'العضو مش موجود في عيلتك.' })
+  const member = db.family.find((m) => m.id === req.params.id && m.ownerId === req.user.id)
+  if (!member) return res.status(404).json({ error: 'العضو مش موجود في عيلتك.' })
+  db.family = db.family.filter((m) => m.id !== member.id && !(
+    member.memberUserId && m.ownerId === member.memberUserId && m.memberUserId === req.user.id
+  ))
   saveDb()
   res.json({ removed: true })
 })
 
+
+// ---------- كود الطالب / المعلم: بحث المواطن ----------
+// المواطن بيدخل كود الطالب أو المعلم، ويشوف المدرسة والمستوى وإعلانات المدرسة.
+// الرد مقصود إنه محدود: مفيش رقم قومي ولا تليفون ولا عنوان — اسم مختصر للتحقق بس.
+const schoolLookupLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20 * LIMIT_SCALE,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => 'school|' + (req.user?.id ?? ipKeyGenerator(req.ip)),
+  message: { error: 'بحث كتير في وقت قصير، استنى دقيقة وجرّب تاني.' },
+})
+
+const shortName = (name) => {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean)
+  if (!parts.length) return ''
+  return parts.length === 1 ? parts[0] : `${parts[0]} ${parts[1].slice(0, 1)}.`
+}
+
+function schoolView(school) {
+  if (!school) return null
+  return { code: school.code, name: school.name, stage: school.stage, governorate: school.governorate, area: school.area }
+}
+
+function schoolNotices(schoolName) {
+  return (db.announcements ?? [])
+    .filter((a) => a.school === schoolName)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .map((a) => ({ id: a.id, title: a.title, body: a.body, at: a.at }))
+}
+
+app.get('/api/school/lookup', auth, schoolLookupLimiter, (req, res) => {
+  const code = String(req.query.code ?? '').trim().toUpperCase()
+  if (!/^[A-Z]{1,3}-[A-Z]{2,4}-\d{3,5}$/.test(code)) {
+    return res.status(400).json({ error: 'اكتب الكود زي ما هو مكتوب في الكارت، مثال: ST-GZ-2207 أو T-GZ-1409.' })
+  }
+
+  const schools = db.schools ?? []
+  const schoolFor = (schoolCode, fallbackName) =>
+    schools.find((s) => s.code === schoolCode) ?? schools.find((s) => s.name === fallbackName) ?? null
+
+  // معلم؟
+  const teacher = db.users.find((u) => u.role === 'teacher' && String(u.teacherCode ?? '').toUpperCase() === code)
+  if (teacher) {
+    const school = schoolFor(teacher.schoolCode, teacher.school)
+    return res.json({
+      found: true,
+      kind: 'teacher',
+      code,
+      // الاسم بيظهر بس لو الكود بتاع صاحب الحساب نفسه — عشان مفيش تعداد أكواد يكشف أسماء
+      mine: teacher.id === req.user.id,
+      holder: teacher.id === req.user.id ? teacher.name : '',
+      school: schoolView(school) ?? { code: '', name: teacher.school ?? '', stage: '', governorate: teacher.governorate ?? '', area: '' },
+      level: { label: teacher.subject ? `مدرس ${teacher.subject}` : 'مدرس', className: '' },
+      notices: schoolNotices(school?.name ?? teacher.school ?? ''),
+    })
+  }
+
+  // طالب؟ — من حسابات الطلبة أو من كشوف الفصول
+  const studentUser = db.users.find((u) => u.role === 'student' && String(u.studentCode ?? '').toUpperCase() === code)
+  const classRow = db.classes.find((c) => (c.roster ?? []).some((st) => String(st.code).toUpperCase() === code))
+  const rosterStudent = classRow?.roster.find((st) => String(st.code).toUpperCase() === code)
+  if (studentUser || rosterStudent) {
+    const school = schoolFor(studentUser?.schoolCode ?? classRow?.schoolCode, studentUser?.school)
+    const points = studentUser?.points ?? rosterStudent?.points ?? 0
+    const isMine = !!studentUser && studentUser.id === req.user.id
+    return res.json({
+      found: true,
+      kind: 'student',
+      code,
+      mine: isMine,
+      holder: isMine ? (studentUser?.name ?? '') : '',
+      school: schoolView(school) ?? { code: '', name: studentUser?.school ?? '', stage: '', governorate: studentUser?.governorate ?? '', area: '' },
+      level: {
+        label: levelFor(points).name,
+        className: studentUser?.class ?? classRow?.name ?? '',
+      },
+      notices: schoolNotices(school?.name ?? studentUser?.school ?? ''),
+    })
+  }
+
+  return res.status(404).json({ error: 'مفيش كود بالشكل ده في مدارس النسخة التجريبية. راجع الكود مع المدرسة.' })
+})
+
+// ---------- حساب موظف حكومي: طلب تعيين ومراجعة ----------
+// الطلب بيفضل معلّق لحد ما موظف موجود في نفس الجهة أو المطوّر يوافق.
+// الطلب لوحده مش بيدّي أي صلاحية — الدور بيتغيّر في لحظة الموافقة بس.
+const APPLICANT_ROLES = ['citizen', 'student', 'teacher', 'police', 'tourist']
+const EMPLOYEE_NUMBER = /^[A-Z0-9][A-Z0-9/-]{3,19}$/
+
+function canReviewStaffApplications(user) {
+  if (!user) return false
+  if (user.role === 'dev') return true
+  return user.role === 'staff' && !!getAgency(user.agencyId)
+}
+
+function staffApplicationView(a) {
+  const agency = getAgency(a.agencyId)
+  return {
+    id: a.id,
+    userId: a.userId,
+    applicantName: a.applicantName,
+    agencyId: a.agencyId,
+    agencyName: agency?.name ?? a.agencyId,
+    employeeNumber: a.employeeNumber,
+    note: a.note ?? '',
+    status: a.status,
+    createdAt: a.createdAt,
+    reviewedAt: a.reviewedAt ?? null,
+    reviewNote: a.reviewNote ?? '',
+  }
+}
+
+app.get('/api/staff/application', auth, (req, res) => {
+  const mine = (db.staffApplications ?? [])
+    .filter((a) => a.userId === req.user.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+  res.json({
+    agencies: agencyList(),
+    application: mine[0] ? staffApplicationView(mine[0]) : null,
+    current: { role: req.user.role, agencyId: req.user.agencyId ?? null, sector: req.user.sector ?? null },
+    canApply: APPLICANT_ROLES.includes(req.user.role),
+    canReview: canReviewStaffApplications(req.user),
+    pendingReview: canReviewStaffApplications(req.user)
+      ? (db.staffApplications ?? [])
+        .filter((a) => a.status === 'pending' && (req.user.role === 'dev' || a.agencyId === req.user.agencyId))
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+        .map(staffApplicationView)
+      : [],
+    note: 'الطلب مش بيدّي صلاحيات موظف. الصلاحيات بتتفعّل لما موظف من نفس الجهة أو المطوّر يوافق.',
+  })
+})
+
+app.post('/api/staff/application', writeLimiter, auth, (req, res) => {
+  const me = req.user
+  if (!APPLICANT_ROLES.includes(me.role)) {
+    return res.status(400).json({ error: me.role === 'staff' ? 'حسابك موظف بالفعل.' : 'الحساب ده مش محتاج طلب تعيين.' })
+  }
+  const agencyId = String(req.body?.agencyId ?? '')
+  const agency = getAgency(agencyId)
+  if (!agency) return res.status(400).json({ error: 'اختار جهة من دليل الجهات.' })
+  const employeeNumber = String(req.body?.employeeNumber ?? '').trim().toUpperCase()
+  if (!EMPLOYEE_NUMBER.test(employeeNumber)) return res.status(400).json({ error: 'رقم الموظف من ٤ إلى ٢٠ حرف أو رقم.' })
+  const note = String(req.body?.note ?? '').trim().slice(0, 300)
+  if (!db.staffApplications) db.staffApplications = []
+  if (db.staffApplications.some((a) => a.userId === me.id && a.status === 'pending')) {
+    return res.status(409).json({ error: 'عندك طلب مستني المراجعة بالفعل.' })
+  }
+
+  const application = {
+    id: 'sa_' + crypto.randomUUID().slice(0, 8),
+    userId: me.id,
+    applicantName: me.name,
+    agencyId,
+    employeeNumber,
+    note,
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+    reviewedAt: null,
+    reviewedBy: null,
+    reviewNote: '',
+  }
+  db.staffApplications.push(application)
+
+  // إشعار للمراجعين: موظفي نفس الجهة + المطوّر
+  db.users
+    .filter((u) => u.role === 'dev' || (u.role === 'staff' && u.agencyId === agencyId))
+    .forEach((u) => notify(u.id, 'طلب تعيين جديد', '{0} بيطلب ينضم لجهة {1}. راجعه من شاشة حساب موظف حكومي.', 'account', { 0: me.name, 1: agency.name }))
+  saveDb()
+
+  res.json({
+    application: staffApplicationView(application),
+    message: 'طلبك وصل للمراجعة. مش هيبقى عندك صلاحيات موظف قبل الموافقة.',
+  })
+})
+
+app.post('/api/staff/applications/:id/review', writeLimiter, auth, (req, res) => {
+  if (!db.staffApplications) db.staffApplications = []
+  const application = db.staffApplications.find((a) => a.id === req.params.id)
+  if (!application) return res.status(404).json({ error: 'الطلب مش موجود.' })
+  if (!canReviewStaffApplications(req.user)) return res.status(403).json({ error: 'مراجعة الطلبات لموظفي الجهة أو المطوّر بس.' })
+  if (req.user.role !== 'dev' && application.agencyId !== req.user.agencyId) {
+    return res.status(403).json({ error: 'الطلب ده لجهة تانية.' })
+  }
+  if (application.userId === req.user.id) return res.status(403).json({ error: 'مش ممكن تراجع طلبك انت.' })
+  if (application.status !== 'pending') return res.status(409).json({ error: 'الطلب اتراجع بالفعل.' })
+
+  const applicant = db.users.find((u) => u.id === application.userId)
+  if (!applicant) return res.status(409).json({ error: 'حساب مقدّم الطلب مش موجود.' })
+  const agency = getAgency(application.agencyId)
+  if (!agency) return res.status(409).json({ error: 'الجهة مش موجودة في الدليل.' })
+
+  const now = new Date().toISOString()
+  application.reviewedBy = req.user.id
+  application.reviewedAt = now
+  application.reviewNote = String(req.body?.note ?? '').trim().slice(0, 300)
+
+  if (req.body?.action === 'reject') {
+    application.status = 'rejected'
+    notify(applicant.id, 'طلب التعيين اترفض', 'طلب انضمامك لجهة {0} اترفض. تقدر تقدّم تاني ببيانات أوضح.', 'account', { 0: agency.name })
+    saveDb()
+    return res.json({ application: staffApplicationView(application), message: 'الطلب اترفض.' })
+  }
+  if (req.body?.action !== 'approve') return res.status(400).json({ error: 'اختار موافقة أو رفض.' })
+  if (applicant.role !== 'citizen' && applicant.role !== 'student' && applicant.role !== 'teacher' && applicant.role !== 'police' && applicant.role !== 'tourist') {
+    return res.status(409).json({ error: 'الحساب ده مش من نوع الحسابات اللي بتتحوّل لموظف.' })
+  }
+
+  // هنا بس بياخد صلاحيات الموظف
+  applicant.role = 'staff'
+  applicant.agencyId = application.agencyId
+  applicant.sector = agency.sector
+  applicant.staffApprovedAt = now
+  applicant.staffApprovedBy = req.user.id
+  application.status = 'approved'
+
+  notify(applicant.id, 'تم اعتماد حسابك كموظف', 'حسابك بقى موظف في جهة {0}. تقدر تدخل طابور بلاغات الجهة من لوحة الموظف.', 'account', { 0: agency.name })
+  saveDb()
+  res.json({ application: staffApplicationView(application), message: `الحساب بقى موظف في ${agency.name}.` })
+})
 
 // ---------- وضع السائح ----------
 
@@ -1138,7 +1627,7 @@ app.get('/api/tourist', auth, (req, res) => {
 
 // المفتاح بيتقرأ من السيرفر أولًا، وبعده من متغيرات البيئة. عمرو ما بيوصل للفرونت.
 function aiKey() {
-  const stored = db.config?.aiKey
+  const stored = decryptSecret(db.config?.aiKey)
   if (stored) return { provider: 'gemini', key: stored }
   if (process.env.GEMINI_API_KEY) return { provider: 'gemini', key: process.env.GEMINI_API_KEY }
   if (process.env.OPENAI_API_KEY) return { provider: 'openai', key: process.env.OPENAI_API_KEY }
@@ -1246,7 +1735,7 @@ app.get('/api/settings', auth, (req, res) => {
     version: APP_VERSION,
     about: 'لازم — مبادرة مصر الرقمية · نسخة تجريبية',
     ai: aiStatus(),
-    canEditAiKey: req.user.role === 'staff',
+    canEditAiKey: req.user.role === 'dev',
   })
 })
 
@@ -1288,14 +1777,15 @@ app.patch('/api/settings', auth, (req, res) => {
     }
   }
 
-  // مفتاح الذكاء الاصطناعي: بيتحفظ على السيرفر بس، ومحدش يقدر يقراه من الفرونت
+  // مفتاح الذكاء الاصطناعي: بيتحفظ على السيرفر بس (مشفّر)، ومحدش يقدر يقراه من الفرونت.
+  // تغييره صلاحية إدارية (dev) — مش أي موظف، لأنه مفتاح عام لكل التطبيق.
   if (body.aiKey !== undefined) {
-    if (req.user.role !== 'staff') return res.status(403).json({ error: 'المفتاح ده بيتظبط من حساب موظف بس.' })
+    if (req.user.role !== 'dev') return res.status(403).json({ error: 'المفتاح ده بيتظبط من حساب المطوّر بس.' })
     const key = String(body.aiKey || '').trim()
     if (key && (key.length < 20 || key.length > 200 || /\s/.test(key))) {
       return res.status(400).json({ error: 'المفتاح شكله غلط.' })
     }
-    db.config.aiKey = key || null
+    db.config.aiKey = key ? encryptSecret(key) : null
   }
 
   u.settings = next
@@ -1317,12 +1807,14 @@ app.get('/api/devices', auth, (req, res) => {
   res.json({ devices })
 })
 
-// تسجيل خروج جهاز تاني — بيتشال من القايمة فعلاً
+// تسجيل خروج جهاز تاني: بيشيل الجهاز وبيبطّل الجلسة اللي عليه فعلاً
 app.post('/api/devices/:id/signout', auth, (req, res) => {
   const device = db.devices.find((d) => d.id === req.params.id && d.userId === req.user.id)
   if (!device) return res.status(404).json({ error: 'الجهاز مش موجود في حسابك.' })
   if (device.current) return res.status(400).json({ error: 'مش ممكن تسجّل خروج الجهاز اللي انت عليه.' })
-  db.devices = db.devices.filter((d) => d.id !== device.id)
+  if (device.sessionKey && !revokeSession(device.sessionKey)) {
+    db.devices = db.devices.filter((d) => d.id !== device.id)
+  }
   saveDb()
   res.json({ removed: true, devices: db.devices.filter((d) => d.userId === req.user.id).map(deviceView) })
 })
@@ -1354,25 +1846,35 @@ function initiativeView(i, viewer) {
 }
 
 app.get('/api/initiatives', auth, (req, res) => {
+  const reviewer = canReviewInitiatives(req.user)
   const items = db.initiatives
+    // المعلّق والمرفوض خاصين بصاحبه والمراجع المعيّن بس — اللي ينشر للناس هو المعتمد
+    .filter((i) => i.status === 'approved' || i.userId === req.user.id || reviewer)
     .slice()
     .sort((a, b) => (a.status === b.status ? b.createdAt.localeCompare(a.createdAt) : a.status === 'review' ? -1 : 1))
     .map((i) => initiativeView(i, req.user))
   res.json({
     items,
     rules: POINTS_TABLE,
-    canReview: req.user.role === 'staff',
+    canReview: reviewer,
     note: 'الفيديو في النسخة التجريبية بيتسجل بالاسم والحجم بس — استضافته محتاجة مساحة تخزين على السيرفر.',
   })
 })
 
-app.post('/api/initiatives', writeLimiter, auth, (req, res) => {
+app.post('/api/initiatives', writeLimiter, auth, async (req, res) => {
   const { title, place, description, beforePhoto, afterPhoto, videoName, videoSize } = req.body || {}
   if (!title || String(title).trim().length < 6) return res.status(400).json({ error: 'اكتب عنوان للمبادرة (٦ حروف على الأقل).' })
   if (!place || String(place).trim().length < 3) return res.status(400).json({ error: 'اكتب مكان المبادرة.' })
   if (!description || String(description).trim().length < 20) return res.status(400).json({ error: 'اكتب تفاصيل الشغل (٢٠ حرف على الأقل).' })
-  const isPhoto = (v) => !v || /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(String(v))
-  if (!isPhoto(beforePhoto) || !isPhoto(afterPhoto)) return res.status(400).json({ error: 'صيغة الصورة مش مدعومة.' })
+  // الصور بتتعاد كتابتها على السيرفر قبل التخزين (بيانات وصفية بتتشال)
+  let cleanBefore = null
+  let cleanAfter = null
+  for (const [value, set] of [[beforePhoto, (v) => { cleanBefore = v }], [afterPhoto, (v) => { cleanAfter = v }]]) {
+    if (!value) continue
+    const clean = await sanitizePhoto(value)
+    if (!clean.ok) return res.status(400).json({ error: 'الصورة مش مقبولة. جرّب صورة JPEG أو PNG أصغر.' })
+    set(clean.dataUrl)
+  }
 
   const item = {
     id: 'in_' + crypto.randomUUID().slice(0, 8),
@@ -1382,8 +1884,8 @@ app.post('/api/initiatives', writeLimiter, auth, (req, res) => {
     place: String(place).trim(),
     area: req.user.governorate || 'مصر',
     description: String(description).trim(),
-    beforePhoto: beforePhoto || null,
-    afterPhoto: afterPhoto || null,
+    beforePhoto: cleanBefore,
+    afterPhoto: cleanAfter,
     videoName: videoName ? String(videoName).slice(0, 120) : null,
     videoSize: Number(videoSize) || null,
     status: 'review', // مستنية مراجعة الجهة قبل النقاط
@@ -1397,9 +1899,15 @@ app.post('/api/initiatives', writeLimiter, auth, (req, res) => {
   res.json({ initiative: initiativeView(item, req.user) })
 })
 
-// اعتماد أو رفض مبادرة — للموظف بس، والنقاط بتتصرف مرة واحدة
+// مراجعة مبادرات النظافة: موظف قطاع التنمية المحلية/جهة تابعة له بس — مش أي موظف
+function canReviewInitiatives(user) {
+  if (!user || user.role !== 'staff') return false
+  return user.sector === 'local' || getAgency(user.agencyId)?.sector === 'local'
+}
+
+// اعتماد أو رفض مبادرة — للنطاق المسؤول بس، والنقاط بتتصرف مرة واحدة
 app.post('/api/initiatives/:id/review', writeLimiter, auth, (req, res) => {
-  if (req.user.role !== 'staff') return res.status(403).json({ error: 'المراجعة للموظفين بس.' })
+  if (!canReviewInitiatives(req.user)) return res.status(403).json({ error: 'مراجعة المبادرات لموظفي قطاع التنمية المحلية بس.' })
   const item = db.initiatives.find((i) => i.id === req.params.id)
   if (!item) return res.status(404).json({ error: 'المبادرة مش موجودة.' })
   if (item.status !== 'review') return res.status(409).json({ error: 'المبادرة اتراجعت بالفعل.' })
@@ -1451,14 +1959,17 @@ app.get('/api/suggestions', auth, (req, res) => {
   res.json({ items, mineCount: items.filter((i) => i.mine).length })
 })
 
-app.post('/api/suggestions', writeLimiter, auth, (req, res) => {
+app.post('/api/suggestions', writeLimiter, auth, async (req, res) => {
   const { title, place, description, photo, sector } = req.body || {}
   if (!title || String(title).trim().length < 6) return res.status(400).json({ error: 'اكتب عنوان واضح للاقتراح (٦ حروف على الأقل).' })
   if (!place || String(place).trim().length < 3) return res.status(400).json({ error: 'اكتب المكان.' })
   if (!description || String(description).trim().length < 20) return res.status(400).json({ error: 'اكتب تفاصيل الاقتراح (٢٠ حرف على الأقل).' })
   if (String(description).length > 500) return res.status(400).json({ error: 'التفاصيل ٥٠٠ حرف كحد أقصى.' })
-  if (photo && !/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(String(photo))) {
-    return res.status(400).json({ error: 'صيغة الصورة مش مدعومة.' })
+  let cleanPhoto = null
+  if (photo) {
+    const clean = await sanitizePhoto(photo)
+    if (!clean.ok) return res.status(400).json({ error: 'الصورة مش مقبولة. جرّب صورة JPEG أو PNG أصغر.' })
+    cleanPhoto = clean.dataUrl
   }
 
   const sg = {
@@ -1470,7 +1981,7 @@ app.post('/api/suggestions', writeLimiter, auth, (req, res) => {
     area: req.user.governorate || 'مصر',
     sector: String(sector || 'local'),
     description: String(description).trim(),
-    photo: photo || null,
+    photo: cleanPhoto,
     supports: 0,
     supporters: [],
     status: 'open',
@@ -1646,13 +2157,21 @@ function totpCode(secret, atMs = Date.now(), step = 30) {
   return String(bin % 1000000).padStart(6, '0')
 }
 
-// بنقبل الكود الحالي واللي قبله وبعده (±30 ثانية) عشان فروق الساعة
-function verifyTotp(secret, code) {
-  if (!secret) return false
+// بنقبل الكود الحالي واللي قبله وبعده (±٣٠ ثانية) عشان فروق الساعة،
+// وبيرجع رقم الخطوة الزمنية لو الكود صالح، أو 0.
+// أي كود خطوته <= آخر خطوة استخدمت بيتقبلش تاني (منع إعادة الاستخدام).
+function verifyTotp(secret, code, lastStep = 0) {
+  if (!secret) return 0
   const clean = String(code || '').replace(/\s/g, '')
-  if (!/^\d{6}$/.test(clean)) return false
+  if (!/^\d{6}$/.test(clean)) return 0
   const now = Date.now()
-  return [-1, 0, 1].some((d) => totpCode(secret, now + d * 30000) === clean)
+  for (const offset of [0, -1, 1]) {
+    const at = now + offset * 30000
+    const step = Math.floor(at / 1000 / 30)
+    if (step <= lastStep) continue
+    if (totpCode(secret, at) === clean) return step
+  }
+  return 0
 }
 
 // ---------- حسابي: تصدير البيانات، المصادقة الثنائية، حذف الحساب ----------
@@ -1673,7 +2192,16 @@ app.get('/api/account/export', auth, (req, res) => {
     notifications: db.notifications
       .filter((n) => n.userId === me.id)
       .map((n) => ({ ...n, category: n.category || 'general' })),
-    family: db.family.filter((f) => f.userId === me.id || f.memberUserId === me.id),
+    // بيانات العيلة المصدّرة: حقول صاحب الحساب بس، وبيانات الطرف التاني بعد الموافقة فقط
+    family: db.family.filter((f) => f.ownerId === me.id).map((f) => ({
+      id: f.id,
+      relation: f.relation,
+      status: f.status,
+      name: f.status === 'accepted' ? f.name : '',
+      phone: f.status === 'accepted' ? f.phone : '',
+      area: f.status === 'accepted' ? f.area : '',
+      createdAt: f.createdAt,
+    })),
     devices: db.devices.filter((d) => d.userId === me.id),
     tickets: db.tickets.filter((t) => t.userId === me.id),
     initiatives: db.initiatives.filter((i) => i.userId === me.id),
@@ -1681,6 +2209,25 @@ app.get('/api/account/export', auth, (req, res) => {
     ration: db.ration && db.ration.userId === me.id ? db.ration : null,
     bills: db.bills.filter((b) => b.userId === me.id),
   })
+})
+
+// البيانات الكاملة (رقم قومي/تليفون/إيميل) بترجع بس بعد تأكيد كلمة المرور —
+// الردود العادية بترجع القيم مقنّعة.
+app.post('/api/account/identity', accountIpLimiter, writeLimiter, auth, async (req, res, next) => {
+  const pass = String(req.body?.password || '')
+  if (!pass || pass.length > 128) return res.status(400).json({ error: 'اكتب كلمة المرور.' })
+  try {
+    const { hash } = await hashPasswordAsync(pass, req.user.salt)
+    const a = Buffer.from(hash, 'hex')
+    const b = Buffer.from(req.user.hash, 'hex')
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(400).json({ error: 'كلمة المرور غلط.' })
+    res.json({
+      nationalId: req.user.nationalId ?? '',
+      phone: req.user.phone ?? '',
+      email: req.user.email ?? '',
+      note: 'البيانات الكاملة بتظهر بعد تأكيد كلمة المرور بس.',
+    })
+  } catch (err) { next(err) }
 })
 
 app.get('/api/account/security', auth, (req, res) => {
@@ -1696,8 +2243,8 @@ app.get('/api/account/security', auth, (req, res) => {
 app.post('/api/account/2fa/setup', auth, (req, res) => {
   if (req.user.twoFactor) return res.status(400).json({ error: 'المصادقة الثنائية شغالة بالفعل.' })
   const secret = base32Encode(crypto.randomBytes(20))
-  // السر بيتحفظ مؤقتًا لحد ما المستخدم يأكد أول كود
-  req.user.totpPending = secret
+  // السر بيتحفظ مشفّر مؤقتًا لحد ما المستخدم يأكد أول كود
+  req.user.totpPending = encryptSecret(secret)
   saveDb()
   const label = encodeURIComponent(`لازم:${req.user.username || req.user.name}`)
   res.json({
@@ -1710,10 +2257,12 @@ app.post('/api/account/2fa/setup', auth, (req, res) => {
 })
 
 app.post('/api/account/2fa/enable', writeLimiter, auth, (req, res) => {
-  const secret = req.user.totpPending
+  const secret = decryptSecret(req.user.totpPending)
   if (!secret) return res.status(400).json({ error: 'ابدأ الإعداد الأول.' })
-  if (!verifyTotp(secret, req.body?.code)) return res.status(400).json({ error: 'الكود غلط، جرّب الكود اللي في التطبيق.' })
-  req.user.totpSecret = secret
+  const step = verifyTotp(secret, req.body?.code)
+  if (!step) return res.status(400).json({ error: 'الكود غلط، جرّب الكود اللي في التطبيق.' })
+  req.user.totpSecret = encryptSecret(secret)
+  req.user.totpLastStep = step
   req.user.twoFactor = true
   delete req.user.totpPending
   notify(req.user.id, 'المصادقة الثنائية اتفعّلت', 'من دلوقتي أي دخول لحسابك محتاج كود من تطبيق المصادقة.', 'account')
@@ -1723,9 +2272,11 @@ app.post('/api/account/2fa/enable', writeLimiter, auth, (req, res) => {
 
 app.post('/api/account/2fa/disable', writeLimiter, auth, (req, res) => {
   if (!req.user.twoFactor) return res.status(400).json({ error: 'المصادقة الثنائية مش شغالة.' })
-  if (!verifyTotp(req.user.totpSecret, req.body?.code)) return res.status(400).json({ error: 'الكود غلط.' })
+  const step = verifyTotp(decryptSecret(req.user.totpSecret), req.body?.code, req.user.totpLastStep ?? 0)
+  if (!step) return res.status(400).json({ error: 'الكود غلط.' })
   req.user.twoFactor = false
   delete req.user.totpSecret
+  delete req.user.totpLastStep
   notify(req.user.id, 'المصادقة الثنائية اتقفلت', 'الدخول بقى بالباسورد بس. لو مش إنت اللي عملت كده، غيّر الباسورد.', 'account')
   saveDb()
   res.json({ twoFactor: false, message: 'المصادقة الثنائية اتقفلت.' })
@@ -1748,18 +2299,24 @@ app.post('/api/account/delete', writeLimiter, auth, async (req, res) => {
   }
 
   const id = me.id
-  const keep = (x) => x.userId !== id && x.memberUserId !== id && x.studentId !== id && x.id !== id
   db.users = db.users.filter((u) => u.id !== id)
   db.reports = db.reports.filter((r) => r.userId !== id)
   db.transactions = db.transactions.filter((t) => t.userId !== id)
   db.notifications = db.notifications.filter((n) => n.userId !== id)
-  db.family = db.family.filter(keep)
   db.devices = db.devices.filter((d) => d.userId !== id)
   db.tickets = db.tickets.filter((t) => t.userId !== id)
   db.initiatives = db.initiatives.filter((i) => i.userId !== id)
   db.suggestions = db.suggestions.filter((s) => s.userId !== id)
   db.bills = db.bills.filter((b) => b.userId !== id)
   db.sessions = Object.fromEntries(Object.entries(db.sessions).filter(([, v]) => v.userId !== id))
+  // كل البيانات المرتبطة (أكواد، طلبات تعيين، درجات، كروت، إيصالات، سجلات)
+  if (db.otps) delete db.otps[id]
+  db.staffApplications = (db.staffApplications ?? []).filter((x) => x.userId !== id && x.reviewedBy !== id)
+  db.grades = (db.grades ?? []).filter((g) => g.studentId !== id)
+  db.rationPurchases = (db.rationPurchases ?? []).filter((p) => p.userId !== id)
+  db.receipts = (db.receipts ?? []).filter((r) => r.userId !== id)
+  if (db.ration && db.ration.userId === id) db.ration = null
+  db.family = db.family.filter((f) => f.ownerId !== id && f.memberUserId !== id)
   saveDb()
 
   res.json({ deleted: true, message: 'حسابك وكل بياناته اتمسحوا من قاعدة البيانات.' })
@@ -1974,18 +2531,59 @@ const OTP_MAX_ATTEMPTS = 5
 const OTP_COOLDOWN_MS = 60 * 1000
 if (!db.otps) db.otps = {}
 
-const maskPhone = (phone) => {
-  const p = String(phone || '')
-  if (p.length < 6) return p
-  return `${p.slice(0, 4)}•••${p.slice(-2)}`
-}
-
 // بنحسب هاش للكود مربوط بالمستخدم، فمينفعش يتحقق كود اتحسب لحد تاني
 const otpHash = (userId, code) =>
   crypto.createHash('sha256').update(`${userId}:${code}:${process.env.OTP_SECRET || 'lazem-demo'}`).digest('hex')
 
 function clearOtp(userId) {
   if (db.otps[userId]) { delete db.otps[userId]; saveDb() }
+}
+
+// إصدار كود جديد (بيستخدمه التسجيل وتأكيد رقم الحساب)
+function issueOtpCode(userId) {
+  const existing = db.otps[userId]
+  if (existing && Date.now() - existing.sentAt < OTP_COOLDOWN_MS) {
+    const wait = Math.ceil((existing.sentAt + OTP_COOLDOWN_MS - Date.now()) / 1000)
+    return { error: `استنى ${wait} ثانية قبل ما تطلب كود جديد.` }
+  }
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0')
+  db.otps[userId] = {
+    hash: otpHash(userId, code),
+    sentAt: Date.now(),
+    expiresAt: Date.now() + OTP_TTL_MS,
+    attempts: 0,
+  }
+  // الكود بيرجع للواجهة في وضع الديمو بس (مفيش بوابة SMS)
+  return { demoCode: DEMO_MODE ? code : undefined }
+}
+
+// التحقق من الكود: صلاحية، حد محاولات، ومقارنة ثابتة الوقت
+function consumeOtpCode(userId, code) {
+  const entry = db.otps[userId]
+  if (!entry || entry.expiresAt < Date.now()) {
+    clearOtp(userId)
+    return { ok: false, error: 'الكود انتهت صلاحيته، اطلب كود جديد.' }
+  }
+  if (entry.attempts >= OTP_MAX_ATTEMPTS) {
+    clearOtp(userId)
+    return { ok: false, status: 429, error: 'محاولات كتير على الكود، اطلب كود جديد.' }
+  }
+  const expected = Buffer.from(entry.hash, 'hex')
+  const given = Buffer.from(otpHash(userId, code), 'hex')
+  const ok = expected.length === given.length && crypto.timingSafeEqual(expected, given)
+  if (!ok) {
+    entry.attempts += 1
+    saveDb()
+    const left = OTP_MAX_ATTEMPTS - entry.attempts
+    if (left <= 0) {
+      clearOtp(userId)
+      return { ok: false, status: 429, error: 'محاولات كتير على الكود، اطلب كود جديد.' }
+    }
+    const leftText = left === 1 ? 'محاولة واحدة' : left === 2 ? 'محاولتين' : `${left} محاولات`
+    return { ok: false, error: `الكود غلط. فاضل ${leftText}.` }
+  }
+  clearOtp(userId)
+  return { ok: true }
 }
 
 app.get('/api/verify/status', auth, (req, res) => {
@@ -2008,19 +2606,8 @@ app.post('/api/verify/request', writeLimiter, auth, (req, res) => {
   if (!/^01[0125]\d{8}$/.test(req.user.phone ?? '')) return res.status(400).json({ error: 'مفيش رقم موبايل مصري مسجل للحساب ده.' })
   if (req.user.verified) return res.status(400).json({ error: 'رقمك متأكد بالفعل.' })
 
-  const existing = db.otps[req.user.id]
-  if (existing && Date.now() - existing.sentAt < OTP_COOLDOWN_MS) {
-    const wait = Math.ceil((existing.sentAt + OTP_COOLDOWN_MS - Date.now()) / 1000)
-    return res.status(429).json({ error: `استنى ${wait} ثانية قبل ما تطلب كود جديد.` })
-  }
-
-  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0')
-  db.otps[req.user.id] = {
-    hash: otpHash(req.user.id, code),
-    sentAt: Date.now(),
-    expiresAt: Date.now() + OTP_TTL_MS,
-    attempts: 0,
-  }
+  const issued = issueOtpCode(req.user.id)
+  if (issued.error) return res.status(429).json({ error: issued.error })
   saveDb()
 
   res.json({
@@ -2031,7 +2618,7 @@ app.post('/api/verify/request', writeLimiter, auth, (req, res) => {
     maxAttempts: OTP_MAX_ATTEMPTS,
     phone: maskPhone(req.user.phone),
     // الكود بيرجع للفرونت في وضع الديمو بس، عشان يتعرض على الشاشة
-    demoCode: DEMO_MODE ? code : undefined,
+    demoCode: issued.demoCode,
     message: 'مفيش رسالة SMS اتبعتت: النسخة دي مش موصّلة ببوابة إرسال. الكود ظاهر على الشاشة للتجربة.',
   })
 })
@@ -2042,32 +2629,11 @@ app.post('/api/verify/confirm', writeLimiter, auth, (req, res) => {
   const code = String(req.body?.code ?? '').trim()
   if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'اكتب الكود 6 أرقام.' })
 
-  const entry = db.otps[req.user.id]
-  if (!entry || entry.expiresAt < Date.now()) {
-    clearOtp(req.user.id)
-    return res.status(400).json({ error: 'الكود انتهت صلاحيته، اطلب كود جديد.' })
-  }
-  if (entry.attempts >= OTP_MAX_ATTEMPTS) {
-    clearOtp(req.user.id)
-    return res.status(429).json({ error: 'محاولات كتير على الكود، اطلب كود جديد.' })
-  }
-
-  const ok = crypto.timingSafeEqual(Buffer.from(entry.hash), Buffer.from(otpHash(req.user.id, code)))
-  if (!ok) {
-    entry.attempts += 1
-    saveDb()
-    const left = OTP_MAX_ATTEMPTS - entry.attempts
-    if (left <= 0) {
-      clearOtp(req.user.id)
-      return res.status(429).json({ error: 'محاولات كتير على الكود، اطلب كود جديد.' })
-    }
-    const leftText = left === 1 ? 'محاولة واحدة' : left === 2 ? 'محاولتين' : `${left} محاولات`
-    return res.status(400).json({ error: `الكود غلط. فاضل ${leftText}.` })
-  }
+  const result = consumeOtpCode(req.user.id, code)
+  if (!result.ok) return res.status(result.status ?? 400).json({ error: result.error })
 
   req.user.verified = true
   req.user.verifiedAt = new Date().toISOString()
-  clearOtp(req.user.id)
   notify(req.user.id, 'تم تأكيد رقمك', 'رقم موبايلك اتأكد. دلوقتي تقدر تستبدل نقاطك بفلوس أو خدمات.', 'account')
   saveDb()
 
@@ -2091,13 +2657,25 @@ app.get('/api/push/key', auth, (req, res) => {
   res.json({ publicKey })
 })
 
-// تسجيل جهاز للإشعارات
-app.post('/api/push/subscribe', auth, (req, res) => {
+// تسجيل جهاز للإشعارات — عنوان مزود معروف بس، ومربوط بالجلسة
+app.post('/api/push/subscribe', writeLimiter, auth, (req, res) => {
   const sub = req.body?.subscription
-  if (!sub || !sub.endpoint) return res.status(400).json({ error: 'الاشتراك ناقص.' })
+  if (!sub || typeof sub.endpoint !== 'string') return res.status(400).json({ error: 'الاشتراك ناقص.' })
+  if (!validPushEndpoint(sub.endpoint)) {
+    return res.status(400).json({ error: 'عنوان الإشعارات مش من مزود معروف، مش هنبعتله.' })
+  }
+  if (!validPushKeys(sub.keys)) return res.status(400).json({ error: 'مفاتيح الإشعارات ناقصة أو غير صحيحة.' })
   const me = req.user
   me.pushSubscriptions = (me.pushSubscriptions ?? []).filter((s) => s.endpoint !== sub.endpoint)
-  me.pushSubscriptions.push({ endpoint: sub.endpoint, keys: sub.keys ?? null })
+  me.pushSubscriptions.push({
+    endpoint: sub.endpoint,
+    keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+    sessionKey: req.sessionKey,
+    addedAt: new Date().toISOString(),
+  })
+  if (me.pushSubscriptions.length > MAX_PUSH_SUBSCRIPTIONS) {
+    me.pushSubscriptions = me.pushSubscriptions.slice(-MAX_PUSH_SUBSCRIPTIONS)
+  }
   saveDb()
   res.json({ ok: true, devices: me.pushSubscriptions.length })
 })

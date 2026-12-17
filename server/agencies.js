@@ -7,6 +7,11 @@ export function getAgency(id) {
   return typeof id === 'string' && Object.hasOwn(routing, id) ? routing[id] : null
 }
 
+// دليل الجهات للاختيار منه (رقم الطلب، رقم الهوية، الجهة المسؤولة)
+export function agencyList() {
+  return Object.entries(routing).map(([id, agency]) => ({ id, name: agency.name, sector: agency.sector }))
+}
+
 // Do not accept a client-provided queue. Account scope is assigned on the server.
 export function canWorkReport(user, report) {
   if (user.role !== 'staff') return false

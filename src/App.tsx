@@ -21,6 +21,8 @@ import { ReportsScreen } from './screens/Reports'
 import { WalletScreen } from './screens/Wallet'
 import { MenuScreen } from './screens/Menu'
 import { ComingSoon } from './screens/ComingSoon'
+import { SchoolCodeScreen } from './screens/SchoolCode'
+import { StaffAccountScreen } from './screens/StaffAccount'
 import { DashboardScreen } from './screens/Dashboard'
 import { StaffScreen } from './screens/Staff'
 import { ProfileScreen } from './screens/Profile'
@@ -108,6 +110,8 @@ export default function App() {
         <Route path="/tourist" element={<RequireUser><TouristScreen /></RequireUser>} />
         <Route path="/tourist/photo" element={<RequireUser><TouristPhotoScreen /></RequireUser>} />
         <Route path="/tourist/landmark/:id" element={<RequireUser><LandmarkScreen /></RequireUser>} />
+        <Route path="/school-code" element={<RequireUser><SchoolCodeScreen /></RequireUser>} />
+        <Route path="/staff-account" element={<RequireUser><StaffAccountScreen /></RequireUser>} />
         <Route path="/staff" element={<RequireUser><StaffScreen /></RequireUser>} />
         <Route path="/dashboard/staff" element={<RequireUser><StaffScreen /></RequireUser>} />
         <Route path="/dashboard/staff/:staffId" element={<RequireUser><StaffScreen /></RequireUser>} />

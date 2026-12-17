@@ -4,7 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import {
   api, getToken, setToken,
-  type Bootstrap, type DemoRole, type Notification, type Report, type ReportCluster, type Tx, type User, type QualityReason, type CaseAnswer, type ReportRestriction, type TouristSignupInput,
+  type Bootstrap, type DemoRole, type Notification, type Report, type ReportCluster, type Tx, type User, type QualityReason, type CaseAnswer, type ReportRestriction, type TouristSignupInput, type SignupPending,
 } from './api'
 import { isLang, locale, setLangGlobal, t, type Lang } from './i18n'
 
@@ -23,7 +23,8 @@ type AppState = {
   signUpTourist: (input: TouristSignupInput) => Promise<User>
   restriction: ReportRestriction | null
   dismissRestriction: () => void
-  signUp: (input: SignupInput) => Promise<void>
+  signUp: (input: SignupInput) => Promise<SignupPending>
+  verifySignup: (nationalId: string, code: string) => Promise<void>
   demoLogin: (role: DemoRole, agencyId?: string) => Promise<void>
   signOut: () => Promise<void>
   refresh: () => Promise<void>
@@ -116,8 +117,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return user
   }
 
+  // التسجيل بقى على مرحلتين: الحساب بيتعمل معلّق، والجلسة بتتفتح بعد كود الموبايل
   async function signUp(input: SignupInput) {
-    const { token } = await api.signup(input)
+    return api.signup(input)
+  }
+
+  async function verifySignup(nationalId: string, code: string) {
+    const { token } = await api.signupVerify({ nationalId, code })
     setToken(token)
     await refresh()
   }
@@ -207,6 +213,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         restriction,
         dismissRestriction: () => setRestriction(null),
         signUp,
+        verifySignup,
         demoLogin,
         signOut,
         refresh,

@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { LogoLockup } from '../components/Logo'
 import { useApp } from '../store'
-import { api, type DemoRole, type User } from '../api'
+import { api, type DemoRole, type SignupPending, type User } from '../api'
 import countryCodes from '../shared/country-codes.json'
 import { AGENCIES } from '../agencies'
 import { isValidEmail, isValidPhone, isValidUsername, parseNationalId } from '../nationalId'
@@ -27,7 +27,7 @@ const readPhoto = (file: File) => new Promise<string>((resolve, reject) => {
 
 export function Auth() {
   const navigate = useNavigate()
-  const { signIn, signUp, signUpTourist, demoLogin } = useApp()
+  const { signIn, signUp, verifySignup, signUpTourist, demoLogin } = useApp()
 
   const [mode, setMode] = useState<Mode>('login')
   const [nationalId, setNationalId] = useState('')
@@ -47,6 +47,10 @@ export function Auth() {
   const [needsTwoFactor, setNeedsTwoFactor] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'' | 'form' | DemoRole>('')
+  // خطوة تأكيد رقم الموبايل بعد التسجيل — الحساب مش بيفتح قبلها
+  const [pending, setPending] = useState<SignupPending | null>(null)
+  const [verifyCode, setVerifyCode] = useState('')
+  const [verifyNotice, setVerifyNotice] = useState('')
 
   useEffect(() => {
     api.authOptions().then((options) => {
@@ -82,7 +86,11 @@ export function Auth() {
       if (!isValidEmail(email)) next.email = t('اكتب إيميل صحيح')
       if (!isValidUsername(username)) next.username = t('الاسم من 3 لـ 20 حرف إنجليزي أو رقم أو _')
     }
-    if (password.length < (mode === 'tourist' ? 8 : 6) || password.length > 128) next.password = mode === 'tourist' ? 'كلمة المرور من ٨ إلى ١٢٨ حرف.' : 'كلمة المرور من ٦ إلى ١٢٨ حرف.'
+    // الطول الأدنى للتسجيل بس — الدخول بيقبل كلمة المرور القديمة زي ما هي (حسابات الديمو 123456)
+    if (password.length > 128) next.password = 'كلمة المرور أطول من الحد.'
+    else if (mode !== 'login' && password.length < (mode === 'tourist' ? 8 : 12)) {
+      next.password = mode === 'tourist' ? 'كلمة المرور من ٨ إلى ١٢٨ حرف.' : 'كلمة المرور من ١٢ إلى ١٢٨ حرف.'
+    }
 
     setErrors(next)
     if (Object.keys(next).length > 0) return
@@ -97,17 +105,103 @@ export function Auth() {
         setPassportPhoto(null)
         navigate(dashboard(user.role), { replace: true })
       } else {
-        await signUp({ nationalId, phone, email, password, username })
-        navigate('/home', { replace: true })
+        // الحساب بيتعمل معلّق، والجلسة بتتفتح بعد كود الموبايل
+        const res = await signUp({ nationalId, phone, email, password, username })
+        setPending(res)
+        setVerifyCode('')
+        setVerifyNotice('')
       }
     } catch (err) {
       // السيرفر بيطلب كود المصادقة الثنائية لو الحساب مفعّل عنده
-      const payload = (err as Error & { data?: { twoFactor?: boolean } }).data
+      const payload = (err as Error & { data?: { twoFactor?: boolean; pendingVerification?: boolean; phone?: string } }).data
       if (payload?.twoFactor) setNeedsTwoFactor(true)
+      if (payload?.pendingVerification) {
+        setPending({ pending: true, phone: payload.phone ?? '', expiresInSeconds: 300, maxAttempts: 5, cooldownSeconds: 60, channel: 'sms', message: 'حسابك مستني تأكيد رقم الموبايل.' })
+        setVerifyCode('')
+        setVerifyNotice('اكتب الكود اللي وصلك على الموبايل، أو اطلب كود جديد.')
+      }
       setErrors({ form: err instanceof Error ? err.message : t('حصل خطأ، جرّب تاني') })
     } finally {
       setBusy('')
     }
+  }
+
+  // تأكيد كود التسجيل: هنا بس بتتفتح الجلسة
+  async function verify(e: React.FormEvent) {
+    e.preventDefault()
+    setErrors({})
+    if (!/^\d{6}$/.test(verifyCode)) return setErrors({ form: t('اكتب الكود ٦ أرقام.') })
+    setBusy('form')
+    try {
+      await verifySignup(nationalId.trim(), verifyCode)
+      setPending(null)
+      navigate('/home', { replace: true })
+    } catch (err) {
+      setErrors({ form: err instanceof Error ? err.message : t('حصل خطأ، جرّب تاني') })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function resend() {
+    setBusy('form')
+    setErrors({})
+    try {
+      const res = await api.signupResend({ nationalId: nationalId.trim() })
+      setPending(res)
+      setVerifyNotice(res.message)
+    } catch (err) {
+      setErrors({ form: err instanceof Error ? err.message : t('حصل خطأ، جرّب تاني') })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  if (pending) {
+    return (
+      <div className="auth">
+        <div className="auth__hero"><LogoLockup markSize={92} wordSize={40} taglineSize={12.5} /></div>
+        <div className="auth__card">
+          <h2 style={{ fontSize: 18, fontWeight: 800, textAlign: 'center', marginBottom: 6 }}>{t('تأكيد رقم الموبايل')}</h2>
+          <p className="prototype-notice"><Icon name="shield-check" size={17} /> {t('الحساب مش هيفتح قبل ما تتأكد إن رقم الموبايل بتاعك.')}</p>
+          {pending.phone && <p className="field__hint" style={{ textAlign: 'center' }}>{t('الكود اتبعت لرقم')} <bdi dir="ltr">{pending.phone}</bdi></p>}
+          {pending.demoCode && (
+            <p className="alert alert--ok" style={{ textAlign: 'center' }}>
+              {t('كود العرض (مفيش SMS في النسخة التجريبية)')}: <bdi dir="ltr"><strong>{pending.demoCode}</strong></bdi>
+            </p>
+          )}
+          {verifyNotice && <p className="field__hint" style={{ textAlign: 'center' }}>{verifyNotice}</p>}
+          {errors.form && <p className="form-error">{errors.form}</p>}
+          <form onSubmit={verify} noValidate>
+            <label className="field">
+              <span className="field__label">{t('كود التأكيد')}</span>
+              <div className="field__box">
+                <Icon name="lock" size={19} className="field__icon" />
+                <input
+                  dir="ltr"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="______"
+                  value={verifyCode}
+                  onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                />
+              </div>
+              <span className="field__hint">{t('٦ أرقام. الكود صالح ٥ دقايق.')}</span>
+            </label>
+            <button type="submit" className="btn btn--primary btn--block" disabled={busy === 'form'}>
+              {busy === 'form' ? <Icon name="loader" size={20} className="spin" /> : t('تأكيد وفتح الحساب')}
+            </button>
+          </form>
+          <button type="button" className="btn btn--ghost btn--block" style={{ marginTop: 10 }} disabled={busy === 'form'} onClick={resend}>
+            {t('إعادة إرسال الكود')}
+          </button>
+          <button type="button" className="btn btn--ghost btn--block" style={{ marginTop: 10 }} disabled={busy === 'form'} onClick={() => { setPending(null); setErrors({}); selectMode('login') }}>
+            {t('رجوع لتسجيل الدخول')}
+          </button>
+        </div>
+      </div>
+    )
   }
 
   async function demo(role: DemoRole, agencyId?: string) {

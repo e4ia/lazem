@@ -36,9 +36,17 @@ export default defineConfig({
     }),
     cspPlugin,
   ],
+  // خادم التطوير بيربط على localhost بس — مش بيتعرض على الشبكة.
+  // النشر الحقيقي بيبقى نسخة بناء ورا HTTPS، مش خادم تطوير.
   server: {
+    host: '127.0.0.1',
     port: 5173,
     // أي طلب على /api بيروح للسيرفر بتاعنا (منفصل في التطوير)
     proxy: { '/api': 'http://localhost:8787' },
+  },
+  preview: {
+    host: '127.0.0.1',
+    port: 4173,
+    proxy: { '/api': 'http://127.0.0.1:8787' },
   },
 })

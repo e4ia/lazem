@@ -167,9 +167,8 @@ export const MENU_GROUPS: { title: string; items: MenuItem[] }[] = [
       { id: 'profile', title: 'الملف الشخصي', desc: 'الاسم، الصورة، اسم المستخدم', icon: 'user', to: '/profile' },
       // الهوية الوطنية بتظهر جوه الملف الشخصي (الرقم القومي وحالة التأكيد)
       { id: 'identity', title: 'الهوية الوطنية', desc: 'الرقم القومي مسجّل في حسابك', icon: 'id', to: '/profile' },
-      // كود الطالب/المعلم بيظهر في داشبورد الطالب والمدرس، مفيش شاشة مستقلة للمواطن
-      { id: 'school', title: 'كود الطالب / المعلم', desc: 'المدرسة والمستوى الدراسي', icon: 'school' },
-      { id: 'staff', title: 'حساب موظف حكومي', desc: 'لو اتعينت في جهة حكومية', icon: 'badge' },
+      { id: 'school', title: 'كود الطالب / المعلم', desc: 'المدرسة والمستوى وإعلانات المدرسة', icon: 'school', to: '/school-code' },
+      { id: 'staff', title: 'حساب موظف حكومي', desc: 'اطلب ربط حسابك بجهة حكومية', icon: 'badge', to: '/staff-account' },
     ],
   },
   {
@@ -192,18 +191,5 @@ export const MENU_GROUPS: { title: string; items: MenuItem[] }[] = [
 ]
 
 // الشاشات اللي لسه مش مبنية فعلًا. أي بند مبني بيودّي على شاشته الحقيقية
-// من MENU_GROUPS، ومبيوصلش هنا خالص.
-export const COMING_SOON: Record<string, { title: string; icon: string; text: string; bullets: string[] }> = {
-  school: {
-    title: 'كود الطالب / المعلم',
-    icon: 'school',
-    text: 'كود الطالب والمدرسة والمستوى بيظهروا فعلاً في داشبورد الطالب والمعلم. اللي لسه مش مبني هو شاشة مستقلة للمواطن العادي يدوّر فيها بكود المدرسة.',
-    bullets: ['كود الطالب والمدرسة والمستوى', 'نقاط على التفوق الدراسي', 'إشعارات من المدرسة في صفحة لوحدها'],
-  },
-  staff: {
-    title: 'حساب موظف حكومي',
-    icon: 'badge',
-    text: 'أي موظف بيسجل كمواطن عادي، وبيتحول لحساب موظف من السيرفر. اللي لسه مش مبني هو طلب التعيين من داخل التطبيق نفسه.',
-    bullets: ['صفحة مهام لكل جهة (تنمية محلية، صحة، مطافئ...)', 'إشعارات البلاغات الجديدة في منطقته', 'تأكيد الحل من الميدان بالصور'],
-  },
-}
+// من MENU_GROUPS، ومبيوصلش هنا خالص. كل بنود القائمة الحالية مبنية، فالقايمة فاضية.
+export const COMING_SOON: Record<string, { title: string; icon: string; text: string; bullets: string[] }> = {}

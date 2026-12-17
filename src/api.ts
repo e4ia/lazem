@@ -50,8 +50,29 @@ export const api = {
   touristSignup: (body: TouristSignupInput) =>
     request<{ token: string; user: User }>('/auth/tourist/signup', { method: 'POST', body }),
 
+  // التسجيل بقى على مرحلتين: طلب معلّق، وبعد كود الموبايل بتتفتح الجلسة
   signup: (body: { nationalId: string; phone: string; email: string; password: string; username: string }) =>
-    request<{ token: string; user: User }>('/auth/signup', { method: 'POST', body }),
+    request<SignupPending>('/auth/signup', { method: 'POST', body }),
+
+  signupVerify: (body: { nationalId: string; code: string }) =>
+    request<{ token: string; user: User }>('/auth/signup/verify', { method: 'POST', body }),
+
+  signupResend: (body: { nationalId: string }) =>
+    request<SignupPending>('/auth/signup/resend', { method: 'POST', body }),
+
+  // البيانات الكاملة بعد تأكيد كلمة المرور
+  identity: (password: string) =>
+    request<{ nationalId: string; phone: string; email: string; note: string }>('/account/identity', { method: 'POST', body: { password } }),
+
+  // كود الطالب / المعلم
+  schoolLookup: (code: string) => request<SchoolLookup>(`/school/lookup?code=${encodeURIComponent(code)}`),
+
+  // حساب موظف حكومي
+  staffApplication: () => request<StaffApplicationData>('/staff/application'),
+  applyForStaff: (body: { agencyId: string; employeeNumber: string; note?: string }) =>
+    request<{ application: StaffApplication; message: string }>('/staff/application', { method: 'POST', body }),
+  reviewStaffApplication: (id: string, action: 'approve' | 'reject', note?: string) =>
+    request<{ application: StaffApplication; message: string }>(`/staff/applications/${id}/review`, { method: 'POST', body: { action, note } }),
 
   login: (body: { nationalId: string; password: string; code?: string; countryCode?: string }) =>
     request<{ token: string; user: User }>('/auth/login', { method: 'POST', body }),
@@ -187,6 +208,56 @@ export const api = {
 }
 
 // ---------- الأنواع (Types) ----------
+
+export type SignupPending = {
+  pending: true
+  phone: string
+  expiresInSeconds: number
+  maxAttempts: number
+  cooldownSeconds: number
+  channel: 'demo-on-screen' | 'sms'
+  demoCode?: string
+  message: string
+}
+
+// كود الطالب/المعلم: المدرسة والمستوى وإعلانات المدرسة بس
+// (مفيش رقم قومي ولا تليفون ولا عنوان في الرد)
+export type SchoolLookup = {
+  found: true
+  kind: 'student' | 'teacher'
+  code: string
+  /** الكود بتاع صاحب الحساب نفسه؟ الاسم بيظهر في الحالة دي بس */
+  mine: boolean
+  holder: string
+  school: { code: string; name: string; stage: string; governorate: string; area: string }
+  level: { label: string; className: string }
+  notices: { id: string; title: string; body: string; at: string }[]
+}
+
+// طلب حساب موظف حكومي
+export type StaffApplication = {
+  id: string
+  userId: string
+  applicantName: string
+  agencyId: string
+  agencyName: string
+  employeeNumber: string
+  note: string
+  status: 'pending' | 'approved' | 'rejected'
+  createdAt: string
+  reviewedAt: string | null
+  reviewNote: string
+}
+
+export type StaffApplicationData = {
+  agencies: { id: string; name: string; sector: string }[]
+  application: StaffApplication | null
+  current: { role: string; agencyId: string | null; sector: string | null }
+  canApply: boolean
+  canReview: boolean
+  pendingReview: StaffApplication[]
+  note: string
+}
 
 // تأكيد رقم الموبايل برمز OTP
 export type VerifyStatus = {

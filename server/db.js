@@ -19,6 +19,7 @@ function emptyDb() {
     users: [], reports: [], transactions: [], notifications: [], securityReports: [], assistance: [],
     classes: [], places: [], embassy: null, announcements: [], family: [], grades: [], devices: [],
     ration: null, rationPurchases: [], bills: [], receipts: [], suggestions: [], initiatives: [], tickets: [],
+    schools: [], staffApplications: [],
     sessions: {}, otps: {}, meta: { seededAt: null, economyVersion: 2 },
   }
 }

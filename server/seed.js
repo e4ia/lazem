@@ -357,6 +357,11 @@ export function buildSeed() {
     },
   ]
 
+  // دليل مدارس النسخة التجريبية — كود المدرسة هو اللي بيظهر في حساب الطالب
+  const schools = [
+    { code: 'GZ-14-2207', name: 'مدرسة الجيزة الإعدادية المشتركة', stage: 'إعدادي', governorate: 'الجيزة', area: 'الدقي' },
+  ]
+
   const announcements = [
     {
       id: 'an_1',
@@ -369,17 +374,17 @@ export function buildSeed() {
 
   // بيانات لوحات الأدوار
   const securityReports = [
-    { id: 'sec_1', title: 'تجمع شباب أمام كشك بيع تذاكر', address: 'شارع التحرير، الدقي', area: 'الدقي', at: daysAgo(0.2), status: 'open', level: 'متوسط' },
-    { id: 'sec_2', title: 'سيارة متروكة بدون لوحات من 3 أيام', address: 'شارع مصدق، الدقي', area: 'الدقي', at: daysAgo(1), status: 'open', level: 'منخفض' },
-    { id: 'sec_3', title: 'محاولة كسر باب محل مغلق', address: 'شارع الأهرام، الجيزة', area: 'الجيزة', at: daysAgo(2), status: 'resolved', level: 'عالي' },
+    { id: 'sec_1', title: 'تجمع شباب أمام كشك بيع تذاكر', address: 'شارع التحرير، الدقي', area: 'الدقي', station: 'قسم الدقي', at: daysAgo(0.2), status: 'open', level: 'متوسط' },
+    { id: 'sec_2', title: 'سيارة متروكة بدون لوحات من 3 أيام', address: 'شارع مصدق، الدقي', area: 'الدقي', station: 'قسم الدقي', at: daysAgo(1), status: 'open', level: 'منخفض' },
+    { id: 'sec_3', title: 'محاولة كسر باب محل مغلق', address: 'شارع الأهرام، الجيزة', area: 'الجيزة', station: 'قسم الجيزة', at: daysAgo(2), status: 'resolved', level: 'عالي' },
   ]
   const assistance = [
-    { id: 'as_1', requestId: 'r_201', name: 'سارة عبد الله', type: 'طلب أمن أثناء العودة من العمل', area: 'الدقي', at: daysAgo(0.1), status: 'pending' },
-    { id: 'as_2', requestId: 'r_202', name: 'محمد عبد العال', type: 'مساعدة في إسعاف حالة على الطريق', area: 'الجيزة', at: daysAgo(0.6), status: 'pending' },
+    { id: 'as_1', requestId: 'r_201', name: 'سارة عبد الله', type: 'طلب أمن أثناء العودة من العمل', area: 'الدقي', station: 'قسم الدقي', at: daysAgo(0.1), status: 'pending' },
+    { id: 'as_2', requestId: 'r_202', name: 'محمد عبد العال', type: 'مساعدة في إسعاف حالة على الطريق', area: 'الجيزة', station: 'قسم الجيزة', at: daysAgo(0.6), status: 'pending' },
   ]
   const classes = [
     {
-      id: 'c_1', name: '٢ إعدادي / ب', students: 32,
+      id: 'c_1', name: '٢ إعدادي / ب', students: 32, teacherId: 'u_teacher', schoolCode: 'GZ-14-2207',
       roster: [
         { id: 'st_1', name: 'يوسف مهيب', code: 'ST-GZ-2207', points: users.find((u) => u.id === 'u_student').points, pending: 100, reason: 'المركز الأول في مسابقة الرياضيات' },
         { id: 'st_2', name: 'ملك سامي', code: 'ST-GZ-2211', points: 260, pending: ECONOMY.attendance, reason: 'حضور كامل الشهر' },
@@ -387,7 +392,7 @@ export function buildSeed() {
         { id: 'st_4', name: 'نور الدين حسن', code: 'ST-GZ-2219', points: 60, pending: 0, reason: '' },
       ],
     },
-    { id: 'c_2', name: '٣ إعدادي / أ', students: 29, roster: [] },
+    { id: 'c_2', name: '٣ إعدادي / أ', students: 29, teacherId: 'u_teacher', schoolCode: 'GZ-14-2207', roster: [] },
   ]
   const places = [
     { id: 'pl_1', name: 'المتحف المصري الكبير', type: 'متحف', area: 'الجيزة', distanceKm: 6.2, open: '٩ ص — ٥ م', lat: 29.9935, lng: 31.1176 },
@@ -584,7 +589,8 @@ export function buildSeed() {
 
   return {
     users, reports: [...reports, ...clusterReports, ...resolvedThisMonth], transactions, notifications,
-    securityReports, assistance, classes, places, embassy, announcements,
+    securityReports, assistance, classes, places, embassy, announcements, schools,
+    staffApplications: [],
     family, grades, devices,
     ration, rationPurchases, bills, receipts, suggestions, initiatives, tickets,
     sessions: {}, meta: { seededAt: new Date().toISOString(), economyVersion: 2 },
