@@ -2,6 +2,18 @@
 // أي نص مش موجود هنا بيرجع عربي (مفيش نص مكسور ولا مفاتيح ظاهرة للمستخدم).
 
 export const fr: Record<string, string> = {
+  "روابط سريعة": "Liens rapides",
+  "دليل السياحة": "Guide touristique",
+  "حضور كامل الشهر": "Présence mensuelle complète",
+  "بعد اعتماد المدرس": "Après validation de l’enseignant",
+  "{0} نقطة = 1 جنيه": "{0} points = 1 EGP",
+  "كل {0} نقطة = 1 جنيه": "Tous les {0} points = 1 EGP",
+  "كل {0} نقطة = رغيف": "Tous les {0} points = un pain",
+  "{0} نقطة = 5 جيجا": "{0} points = 5 Go",
+  "{0} نقاط للرسالة": "{0} points par message",
+  "بلاغ «{0}» وصل لجهة {1}. هتاخد {2} نقطة لما يتحل.": "«{0}» a été transmis à {1}. Sa résolution rapporte {2} points.",
+  "«{0}» وصلت للمراجعة. بعد الموافقة بتاخد {1} نقطة.": "«{0}» est en cours d’examen. Son approbation rapporte {1} points.",
+  "«{0}» ظهر للناس تقدر تدعمه. الاقتراحات المعتمدة بتدي {1} نقطة.": "«{0}» est visible. Les suggestions approuvées rapportent {1} points.",
   'وضع السائح': 'Mode touriste',
   'معالم مصر ومطاعمها وفنادقها، بلغتك': 'Les sites, restaurants et hôtels d\'Égypte, dans votre langue',
   'اكتشف': 'Découvrir',

@@ -3,6 +3,7 @@
 // الرقم الـ13 فردي = ذكر، زوجي = أنثى.
 
 import { GOVERNORATES } from './data'
+import fixtures from './shared/demo-identities.json'
 
 export type IdInfo = {
   birth: string
@@ -10,7 +11,7 @@ export type IdInfo = {
   gender: 'ذكر' | 'أنثى'
 }
 
-export function parseNationalId(id: string): IdInfo | null {
+export function parseNationalId(id: string, demo = false): IdInfo | null {
   if (!/^[23]\d{13}$/.test(id)) return null
 
   const century = id[0] === '2' ? 1900 : 2000
@@ -23,8 +24,10 @@ export function parseNationalId(id: string): IdInfo | null {
   if (date.getMonth() !== month - 1) return null // يوم مش موجود في الشهر ده
 
   const govCode = id.slice(7, 9)
-  const governorate = GOVERNORATES[govCode] ?? 'غير معروفة'
-  const gender = Number(id[12]) % 2 === 1 ? 'ذكر' : 'أنثى'
+  // Keep the public demo credentials unchanged; these synthetic IDs are not real identity records.
+  const fixture = demo ? (fixtures as Record<string, Pick<IdInfo, 'governorate' | 'gender'>>)[id] : undefined
+  const governorate = fixture?.governorate ?? GOVERNORATES[govCode] ?? 'غير معروفة'
+  const gender = fixture?.gender ?? (Number(id[12]) % 2 === 1 ? 'ذكر' : 'أنثى')
 
   return {
     birth: date.toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' }),

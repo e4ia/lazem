@@ -50,7 +50,7 @@ export function TouristScreen() {
 
   return (
     <div className="screen">
-      <ScreenHeader title={t('وضع السائح')} subtitle={t('معالم مصر ومطاعمها وفنادقها، بلغتك')} onBack={() => navigate('/menu')} />
+      <ScreenHeader title={t('دليل السياحة')} subtitle={t('معالم مصر ومطاعمها وفنادقها، بلغتك')} onBack={() => navigate('/menu')} />
 
       <main className="screen__body">
         {error && <p className="alert alert--error">{error}</p>}

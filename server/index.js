@@ -12,8 +12,12 @@ import { rateLimit, ipKeyGenerator } from 'express-rate-limit'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { getDb, saveDb, resetDb, DB_PATH } from './db.js'
-import { hashPassword, hashPasswordAsync } from './seed.js'
+import { hashPasswordAsync } from './seed.js'
 import { SECTORS, EMERGENCY, REDEEM_OPTIONS, POINTS_TABLE, REPORT_POINTS } from './catalog.js'
+import { DEMO_MODE, ECONOMY, isDemoAccount, DEMO_IDENTITIES } from './shared.js'
+import { assessCase } from './case-helper.js'
+import { activeRestriction, nextQualityThreshold, qualityAction } from './report-quality.js'
+import { touristCredential, validFixturePhoto } from './tourist-enrollment.js'
 import { LANDMARKS, PLACES, EMBASSIES, ORIGINS, LANGUAGES, STAY_PLANS } from './tourist.js'
 
 const app = express()
@@ -23,7 +27,6 @@ const PORT = process.env.PORT || 8787
 
 // وضع الديمو مقفول افتراضيًا: تسجيل الدخول التجريبي وإعادة ضبط البيانات
 // بيشتغلوا بس لو DEMO_LOGIN=1، ومش بيتفعّلوا على أي سيرفر حقيقي.
-const DEMO_MODE = process.env.DEMO_LOGIN === '1'
 
 app.disable('x-powered-by')
 app.use(helmet()) // هيدرات أمان قياسية (CSP، nosniff، frameguard…)
@@ -36,15 +39,20 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization'],
 }))
 
-app.use(express.json({ limit: '10mb' })) // الصور بتوصل base64
-
 // حد لعدد المحاولات: تسجيل الدخول/التسجيل، وأي كتابة
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}|${req.body?.nationalId ?? ''}`,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}|${String(req.body?.nationalId ?? '').slice(0, 32).trim().toUpperCase()}`,
+  message: { error: 'محاولات كتير، جرّب تاني بعد ربع ساعة.' },
+})
+const accountIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { error: 'محاولات كتير، جرّب تاني بعد ربع ساعة.' },
 })
 const writeLimiter = rateLimit({
@@ -54,6 +62,12 @@ const writeLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'طلبات كتير في وقت قصير، استنى شوية.' },
 })
+
+// Reject excess signup requests before parsing bytes; passport uploads have their own body cap.
+const parseJson = express.json({ limit: '10mb' })
+const parseTouristJson = express.json({ limit: '3mb' })
+app.use('/api/auth/tourist/signup', accountIpLimiter)
+app.use((req, res, next) => (req.path === '/api/auth/tourist/signup' ? parseTouristJson : parseJson)(req, res, next))
 
 const db = getDb()
 // إعدادات سرية على السيرفر بس (مفتاح الذكاء الاصطناعي) — مفيش أي مسار بيرجّعه للفرونت
@@ -68,7 +82,8 @@ const publicUser = (u) => ({
   id: u.id,
   name: u.name,
   username: u.username,
-  nationalId: u.nationalId,
+  nationalId: u.touristIdDigest ? '' : u.nationalId,
+  countryCode: u.countryCode ?? null,
   phone: u.phone,
   email: u.email,
   role: u.role,
@@ -91,6 +106,11 @@ const publicUser = (u) => ({
   verifiedAt: u.verifiedAt ?? null,
   twoFactor: !!u.twoFactor,
   title: u.title ?? null,
+  reportQuality: {
+    count: u.qualityWarningCount ?? 0,
+    next: nextQualityThreshold(u.qualityWarningCount ?? 0),
+    complaintReview: !!u.qualityComplaintReview,
+  },
   createdAt: u.createdAt ?? null,
 })
 
@@ -98,6 +118,10 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000 // الجلسة أسبوع
 
 // بنحفظ هاش التوكن مش التوكن نفسه، وكل جلسة ليها وقت انتهاء
 const sessionKey = (token) => crypto.createHash('sha256').update(String(token)).digest('hex')
+
+function rejectRestricted(res, restriction) {
+  return res.status(403).json({ error: 'حسابك موقوف مؤقتًا بسبب تحذيرات جودة البلاغات.', code: 'REPORT_RESTRICTION', restriction })
+}
 
 function auth(req, res, next) {
   const header = req.headers.authorization || ''
@@ -110,7 +134,9 @@ function auth(req, res, next) {
     return res.status(401).json({ error: 'الجلسة انتهت، سجّل دخول تاني.' })
   }
   const user = db.users.find((u) => u.id === session.userId)
-  if (!user) return res.status(401).json({ error: 'الجلسة انتهت، سجّل دخول تاني.' })
+  if (!user || (!DEMO_MODE && isDemoAccount(user))) return res.status(401).json({ error: 'الجلسة انتهت، سجّل دخول تاني.' })
+  const restriction = activeRestriction(user)
+  if (restriction) return rejectRestricted(res, restriction)
 
   req.user = user
   req.token = token
@@ -149,7 +175,8 @@ function newSession(user) {
 
 // لو اتبعت id ثابت، الحركة بتتسجل مرة واحدة بس (idempotent) — مهم لفلوس النقاط
 function addTransaction(user, title, points, id) {
-  if (id && db.transactions.some((t) => t.id === id)) return null
+  if (!user || (id && db.transactions.some((t) => t.id === id))) return null
+  if (points > 0 && activeRestriction(user)?.count === 10) return null
   const tx = { id: id || crypto.randomUUID(), userId: user.id, title, points, createdAt: new Date().toISOString() }
   db.transactions.push(tx)
   user.points = Math.max(0, user.points + points)
@@ -214,7 +241,8 @@ function notify(userId, title, body, category = 'reports', vars = null, extra = 
     body,
     category,
     vars, // قيم المتغيّرات في النص — الواجهة بتترجم القالب وبيحطها مكانها
-    image: extra.image ?? null, // صورة كبيرة تظهر جوه إشعار الموبايل
+    image: extra.image ?? null,
+    ...(extra.reportId ? { reportId: extra.reportId } : {}), // صورة كبيرة تظهر جوه إشعار الموبايل
     read: false,
     createdAt: new Date().toISOString(),
   }
@@ -229,6 +257,7 @@ function reportFor(report, viewer) {
   const withOwner = { ...report, ownerName: owner?.name ?? 'مواطن', ownerPhone: owner?.phone ?? '' }
   // المواطن بيشوف بياناته هو بس، الموظف بيشوف بيانات صاحب البلاغ
   if (viewer.role !== 'staff') delete withOwner.ownerPhone
+  if (viewer.role !== 'staff' && viewer.id !== report.userId) delete withOwner.quality
   return withOwner
 }
 
@@ -287,63 +316,89 @@ function findClusters(reports) {
 
 // ---------- المصادقة ----------
 
-app.post('/api/auth/signup', loginLimiter, (req, res) => {
+app.get('/api/auth/options', (_req, res) => res.json({ demo: DEMO_MODE, touristEnrollment: DEMO_MODE }))
+
+app.post('/api/auth/signup', accountIpLimiter, loginLimiter, async (req, res, next) => {
   const { nationalId, phone, email, password, username } = req.body || {}
-
-  if (!/^[23]\d{13}$/.test(nationalId || '')) return res.status(400).json({ error: 'الرقم القومي غير صحيح.' })
-  if (!/^01[0125]\d{8}$/.test(phone || '')) return res.status(400).json({ error: 'رقم الموبايل غير صحيح.' })
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email || '')) return res.status(400).json({ error: 'الإيميل غير صحيح.' })
-  if ((password || '').length < 6) return res.status(400).json({ error: 'الباسورد 6 حروف على الأقل.' })
-  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username || '')) return res.status(400).json({ error: 'اسم المستخدم غير صحيح.' })
-
-  if (db.users.some((u) => u.nationalId === nationalId)) {
-    return res.status(409).json({ error: 'الرقم القومي ده مسجل بالفعل. سجّل دخول.' })
+  if (![nationalId, phone, email, password, username].every((value) => typeof value === 'string') ||
+      !/^[23]\d{13}$/.test(nationalId) || Object.hasOwn(DEMO_IDENTITIES, nationalId)) {
+    return res.status(400).json({ error: 'الرقم القومي غير صحيح أو مخصص لحساب تجريبي.' })
   }
-  if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
-    return res.status(409).json({ error: 'اسم المستخدم محجوز، جرّب غيره.' })
-  }
+  if (!/^01[0125]\d{8}$/.test(phone)) return res.status(400).json({ error: 'رقم الموبايل غير صحيح.' })
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: 'الإيميل غير صحيح.' })
+  if (password.length < 6 || password.length > 128) return res.status(400).json({ error: 'كلمة المرور من ٦ إلى ١٢٨ حرف.' })
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'اسم المستخدم غير صحيح.' })
 
-  const user = {
-    id: 'u_' + crypto.randomUUID().slice(0, 8),
-    name: 'مستخدم لازم',
-    nationalId,
-    phone,
-    email,
-    username,
-    role: 'citizen',
-    sector: null,
-    points: 50, // رصيد ترحيبي
-    governorate: null,
-    ...hashPassword(password),
-    createdAt: new Date().toISOString(),
-  }
-  db.users.push(user)
-  addTransaction(user, 'رصيد ترحيبي من مبادرة لازم', 50)
-  notify(user.id, 'أهلاً بيك في لازم', 'حسابك اتسجل بالرقم القومي. أكّد رقم موبايلك برمز OTP من الإعدادات عشان تستبدل نقاطك. ابدأ بأول بلاغ واكسب نقاط.', 'account')
-  saveDb()
-
-  res.json({ token: newSession(user), user: publicUser(user) })
+  try {
+    const salt = crypto.randomBytes(16).toString('hex')
+    const credentials = await hashPasswordAsync(password, salt)
+    if (db.users.some((u) => u.nationalId === nationalId)) return res.status(409).json({ error: 'الرقم القومي مسجل بالفعل.' })
+    if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) return res.status(409).json({ error: 'اسم المستخدم محجوز، جرّب غيره.' })
+    const user = {
+      id: 'u_' + crypto.randomUUID(), name: 'مستخدم لازم', nationalId, phone, email, username,
+      role: 'citizen', sector: null, points: 0, governorate: null, ...credentials,
+      ...(DEMO_MODE ? { demoFixture: true } : {}), createdAt: new Date().toISOString(),
+    }
+    db.users.push(user)
+    addTransaction(user, 'رصيد ترحيبي من مبادرة لازم', ECONOMY.welcome)
+    notify(user.id, 'أهلاً بيك في لازم', 'حسابك اتسجل بالرقم القومي. أكّد رقم موبايلك برمز OTP من الإعدادات عشان تستبدل نقاطك. ابدأ بأول بلاغ واكسب نقاط.', 'account')
+    res.json({ token: newSession(user), user: publicUser(user) })
+  } catch (err) { next(err) }
 })
 
-app.post('/api/auth/login', loginLimiter, async (req, res) => {
-  const { nationalId, password } = req.body || {}
-  const pass = String(password || '')
-  // رسالة واحدة للحالتين عشان محدش يعرف مين مسجل ومين لأ
-  const fail = () => res.status(401).json({ error: 'الرقم القومي أو كلمة المرور غير صحيحة.' })
+if (DEMO_MODE) app.post('/api/auth/tourist/signup', loginLimiter, async (req, res, next) => {
+  const { nationalId, countryCode, password, username } = req.body || {}
+  if (req.body?.prototypeAcknowledged !== true) return res.status(400).json({ error: 'أكّد إنك بتستخدم بيانات وصورة تجريبية فقط.' })
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) return res.status(400).json({ error: 'كلمة المرور من ٨ إلى ١٢٨ حرف.' })
+  if (typeof username !== 'string' || !/^[a-zA-Z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'اكتب اسم مستخدم صحيح من ٣ إلى ٢٠ حرفًا أو رقمًا.' })
+  try {
+    const credential = touristCredential(countryCode, nationalId)
+    if (!credential) return res.status(400).json({ error: 'اختار رمز بلد أجنبي صحيح، واكتب رقم الهوية التجريبي بحروف إنجليزية أو أرقام (٤–٢٠).' })
+    const photo = req.body.passportPhoto
+    delete req.body.passportPhoto
+    if (!await validFixturePhoto(photo)) return res.status(400).json({ error: 'ارفع صورة تجريبية سليمة بصيغة JPEG أو PNG (حد أقصى ٢ ميجابايت).' })
+    const salt = crypto.randomBytes(16).toString('hex')
+    const credentials = await hashPasswordAsync(password, salt)
+    if (db.users.some((u) => u.touristIdDigest === credential.digest || u.username.toLowerCase() === username.toLowerCase())) {
+      return res.status(409).json({ error: 'الهوية التجريبية أو اسم المستخدم مسجّل قبل كده.' })
+    }
+    const user = {
+      id: 'u_' + crypto.randomUUID(), name: username, username, nationalId: '', phone: '', email: '',
+      countryCode: credential.countryCode, country: new Intl.DisplayNames('ar', { type: 'region' }).of(credential.countryCode),
+      role: 'tourist', sector: null, governorate: null, points: 0, language: 'ar',
+      demoFixture: true, touristIdDigest: credential.digest,
+      passportFixture: { validated: true, imageRetained: false }, ...credentials,
+      createdAt: new Date().toISOString(),
+    }
+    db.users.push(user)
+    addTransaction(user, 'رصيد ترحيبي من مبادرة لازم', ECONOMY.welcome)
+    res.json({ token: newSession(user), user: publicUser(user) })
+  } catch (err) { next(err) }
+})
 
-  if (pass.length > 128) return fail()
+app.post('/api/auth/login', accountIpLimiter, loginLimiter, async (req, res, next) => {
+  const { nationalId, countryCode, password } = req.body || {}
+  const fail = () => res.status(401).json({ error: 'رقم الهوية أو كلمة المرور غير صحيحة.' })
+  if (typeof nationalId !== 'string' || nationalId.length > 24 || typeof password !== 'string' || password.length > 128) return fail()
 
-  const user = db.users.find((u) => u.nationalId === nationalId)
-  if (!user) {
-    // بنعمل هاش وهمي عشان وقت الرد يبقى قريب من الحالة التانية
-    await hashPasswordAsync(pass, 'salt-for-unknown-user')
-    return fail()
-  }
-
-  const { hash } = await hashPasswordAsync(pass, user.salt)
-  const a = Buffer.from(hash, 'hex')
+  let user
+  let credentials
+  try {
+    if (countryCode !== undefined) {
+      const credential = touristCredential(countryCode, nationalId)
+      if (credential) user = db.users.find((u) => u.touristIdDigest === credential.digest)
+    } else {
+      user = db.users.find((u) => u.nationalId === nationalId && !!u.nationalId)
+    }
+    if (user && !DEMO_MODE && isDemoAccount(user)) user = undefined
+    credentials = await hashPasswordAsync(password, user?.salt ?? 'salt-for-unknown-user')
+  } catch (err) { return next(err) }
+  if (!user) return fail()
+  const a = Buffer.from(credentials.hash, 'hex')
   const b = Buffer.from(user.hash, 'hex')
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return fail()
+  const restriction = activeRestriction(user)
+  if (restriction) return rejectRestricted(res, restriction)
 
   // لو المصادقة الثنائية شغالة، لازم كود من تطبيق المصادقة كمان
   if (user.twoFactor) {
@@ -358,15 +413,17 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 })
 
 // دخول تجريبي سريع للجنة التحكيم — بيشتغل بس لو DEMO_LOGIN=1
-if (DEMO_MODE) app.post('/api/auth/demo', (req, res) => {
+if (DEMO_MODE) app.post('/api/auth/demo', accountIpLimiter, (req, res) => {
   const asked = req.body?.role
   const role = ['citizen', 'staff', 'police', 'teacher', 'student', 'tourist', 'dev', 'support', 'committee'].includes(asked) ? asked : 'citizen'
   const user = role === 'staff'
     ? db.users.find((u) => u.role === 'staff' && u.sector === 'local')
     : role === 'citizen'
       ? db.users.find((u) => u.id === 'u_citizen')
-      : db.users.find((u) => u.role === role)
+      : db.users.find((u) => u.role === role && isDemoAccount(u) && !u.touristIdDigest)
   if (!user) return res.status(404).json({ error: 'مفيش حساب تجريبي للدور ده.' })
+  const restriction = activeRestriction(user)
+  if (restriction) return rejectRestricted(res, restriction)
   res.json({ token: newSession(user), user: publicUser(user) })
 })
 
@@ -383,9 +440,9 @@ app.get('/api/me', auth, (req, res) => {
 // مستويات الطالب — العتبات ثابتة ومعلنة في التطبيق
 const LEVELS = [
   { id: 'beginner', name: 'مبتدئ', min: 0 },
-  { id: 'good', name: 'جيد', min: 150 },
-  { id: 'vgood', name: 'جيد جدًا', min: 300 },
-  { id: 'excellent', name: 'متفوق', min: 450 },
+  { id: 'good', name: 'جيد', min: ECONOMY.studentLevels.good },
+  { id: 'vgood', name: 'جيد جدًا', min: ECONOMY.studentLevels.vgood },
+  { id: 'excellent', name: 'متفوق', min: ECONOMY.studentLevels.excellent },
 ]
 
 function levelFor(points) {
@@ -439,16 +496,16 @@ app.get('/api/bootstrap', auth, (req, res) => {
 // ---------- البلاغات ----------
 
 app.post('/api/reports', writeLimiter, auth, (req, res) => {
-  const { sector, category, severity, title, description, address, lat, lng, photo } = req.body || {}
+  const { sector, category, severity, title, description, address, lat, lng, photo, helperAnswers } = req.body || {}
   if (!SECTORS.some((s) => s.id === sector)) return res.status(400).json({ error: 'اختار القطاع المسؤول.' })
-  if (!title || title.trim().length < 5) return res.status(400).json({ error: 'اكتب عنوان واضح للبلاغ (5 حروف على الأقل).' })
-  if (!category || String(category).length > 40) return res.status(400).json({ error: 'اختار نوع المشكلة.' })
+  if (typeof title !== 'string' || title.trim().length < 5 || title.length > 70) return res.status(400).json({ error: 'اكتب عنوان واضح للبلاغ (5 حروف على الأقل).' })
+  if (typeof category !== 'string' || !category || category.length > 40) return res.status(400).json({ error: 'اختار نوع المشكلة.' })
   if (!['low', 'mid', 'high'].includes(severity)) return res.status(400).json({ error: 'اختار درجة الخطر.' })
-  if (!address) return res.status(400).json({ error: 'الموقع مطلوب، جرّب تحديث الموقع.' })
+  if (typeof address !== 'string' || !address.trim()) return res.status(400).json({ error: 'الموقع مطلوب، جرّب تحديث الموقع.' })
 
   // نص التفاصيل والعنوان محدودين، والصورة لازم تكون صورة مصغّرة معقولة
   if (String(address).length > 160) return res.status(400).json({ error: 'العنوان طويل جدًا.' })
-  if (String(description || '').length > 600) return res.status(400).json({ error: 'التفاصيل 600 حرف كحد أقصى.' })
+  if (description != null && (typeof description !== 'string' || description.length > 600)) return res.status(400).json({ error: 'التفاصيل 600 حرف كحد أقصى.' })
   if (lat !== null && lat !== undefined) {
     const nLat = Number(lat); const nLng = Number(lng)
     const insideEgypt = Number.isFinite(nLat) && Number.isFinite(nLng) &&
@@ -461,7 +518,10 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
     if (String(photo).length > 4_000_000) return res.status(400).json({ error: 'الصورة كبيرة، جرّب صورة أصغر.' })
   }
 
-  const seq = 300 + db.reports.length
+  const assessment = helperAnswers == null ? null : assessCase(sector, severity, helperAnswers)
+  if (helperAnswers != null && !assessment) return res.status(400).json({ error: 'كمّل أسئلة مساعد الحالة أو امسح الإجابات وجرّب تاني.' })
+  const seq = db.meta.nextReportNumber ?? (300 + db.reports.length)
+  db.meta.nextReportNumber = seq + 1
   const report = {
     id: 'r_' + crypto.randomUUID().slice(0, 8),
     code: `LZM-2026-0${seq}`,
@@ -472,12 +532,13 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
     title: title.trim(),
     description: (description || '').trim(),
     address,
-    lat: lat ?? null,
-    lng: lng ?? null,
+    lat: lat == null ? null : Number(lat),
+    lng: lat == null ? null : Number(lng),
     photo: photo || null,
     status: 'review',
     // النقاط بتتحسب من شدة البلاغ على جدول ثابت
-    points: REPORT_POINTS[severity] ?? REPORT_POINTS.low,
+    points: assessment?.points ?? REPORT_POINTS[severity],
+    ...(assessment ? { caseHelper: { verdict: assessment.verdict, steps: assessment.steps, answers: helperAnswers.map((item) => item.id === 'other' ? { id: 'other', text: item.text.trim() } : { id: item.id }) } } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     timeline: [{ status: 'review', at: new Date().toISOString(), note: 'تم استلام البلاغ' }],
@@ -485,7 +546,7 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
   db.reports.push(report)
 
   const sectorName = SECTORS.find((s) => s.id === sector)?.name
-  notify(req.user.id, 'بلاغك وصل', 'بلاغ «{0}» وصل لجهة {1}. هتاخد 50 نقطة لما يتحل.', 'reports', { 0: report.title, 1: sectorName })
+  notify(req.user.id, 'بلاغك وصل', 'بلاغ «{0}» وصل لجهة {1}. هتاخد {2} نقطة لما يتحل.', 'reports', { 0: report.title, 1: sectorName, 2: report.points })
   saveDb()
 
   res.json({ report: reportFor(report, req.user) })
@@ -513,25 +574,46 @@ app.patch('/api/reports/:id', auth, (req, res) => {
   if (!report) return res.status(404).json({ error: 'البلاغ غير موجود.' })
   if (report.sector !== req.user.sector) return res.status(403).json({ error: 'البلاغ ده مش في قطاعك.' })
 
-  const { action, note } = req.body || {}
+  const { action, reason } = req.body || {}
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim() : ''
+  if (note.length > 500) return res.status(400).json({ error: 'اكتب ملاحظة أقصر (٥٠٠ حرف بحد أقصى).' })
+  if (report.status === 'resolved' || report.status === 'rejected') return res.status(409).json({ error: 'البلاغ اتقفل قبل كده.' })
   const at = new Date().toISOString()
   let pointsAwarded = 0
 
   if (action === 'accept') {
+    if (report.status !== 'review') return res.status(409).json({ error: 'البلاغ بالفعل جاري معالجته.' })
     report.status = 'processing'
     report.timeline.push({ status: 'processing', at, note: note || `تم استلام البلاغ من ${req.user.name}` })
     notify(report.userId, 'بلاغك جاري معالجته', 'فريق {0} بدأ شغل على «{1}».', 'reports', { 0: SECTORS.find((s) => s.id === report.sector)?.name, 1: report.title }, { image: report.photo })
   } else if (action === 'resolve') {
-    // مينفعش البلاغ يتحل مرتين — كل تحويل فلوس لازم يكون مرة واحدة
-    if (report.status === 'resolved') return res.status(409).json({ error: 'البلاغ ده محلول بالفعل.' })
-    if (report.status === 'rejected') return res.status(409).json({ error: 'البلاغ مرفوض، مش ممكن يتقفل كمحلول.' })
     report.status = 'resolved'
     report.timeline.push({ status: 'resolved', at, note: note || 'تم حل البلاغ في الموقع' })
     const owner = db.users.find((u) => u.id === report.userId)
-    pointsAwarded = report.points
-    // معرّف الحركة مربوط بالبلاغ، فأي إعادة محاولة مش هتدفع تاني
-    addTransaction(owner, `بلاغ تم حله — ${report.title}`, pointsAwarded, `tx_${report.id}`)
+    pointsAwarded = addTransaction(owner, `بلاغ تم حله — ${report.title}`, report.points, `tx_${report.id}`)?.points ?? 0
+    report.pointsAwarded = pointsAwarded
     notify(report.userId, 'بلاغك اتحل', '«{0}» اتحل. اتضافتلك {1} نقطة في المحفظة.', 'reports', { 0: report.title, 1: pointsAwarded }, { image: report.photo })
+  } else if (action === 'mark_quality') {
+    const owner = db.users.find((u) => u.id === report.userId)
+    if (!owner) return res.status(409).json({ error: 'حساب صاحب البلاغ مش موجود.' })
+    if (activeRestriction(owner)) return res.status(409).json({ error: 'حساب صاحب البلاغ موقوف بالفعل. سجّل علامة جديدة بعد انتهاء الإيقاف.' })
+    if (reason === 'self_service' && report.caseHelper?.verdict === 'official') {
+      return res.status(409).json({ error: 'مساعد الحالة أعفى المواطن من التعامل بنفسه في البلاغ ده.' })
+    }
+    if (note.length < 10) return res.status(400).json({ error: 'اكتب خطوة واضحة للمواطن، ١٠ حروف على الأقل.' })
+    const mark = qualityAction(owner, reason, note)
+    if (!mark) return res.status(400).json({ error: 'اختار سبب من أسباب جودة البلاغ.' })
+    owner.qualityWarningCount = mark.count
+    if (mark.deducted > 0) {
+      const amount = new Intl.NumberFormat('ar-EG').format(mark.deducted)
+      addTransaction(owner, `خصم ${amount} نقطة: ${mark.label}، تحذير ${new Intl.NumberFormat('ar-EG').format(mark.count)}`, -mark.deducted, `tx_quality_${report.id}`)
+    }
+    if (mark.until) owner.reportRestriction = { ...mark, reportCode: report.code }
+    if (mark.complaintReview) owner.qualityComplaintReview = { status: 'pending_human_review', reportId: report.id, at }
+    report.quality = mark
+    report.status = 'rejected'
+    report.timeline.push({ status: 'rejected', at, note: `${mark.title}: ${mark.label}` })
+    notify(report.userId, mark.title, 'راجع تفاصيل التحذير وخطوات التصحيح في بلاغ «{0}».', 'account', { 0: report.title }, { reportId: report.id })
   } else if (action === 'reject') {
     report.status = 'rejected'
     report.timeline.push({ status: 'rejected', at, note: note || 'البلاغ مرفوض لعدم دقة البيانات' })
@@ -552,8 +634,11 @@ app.post('/api/staff/clusters/resolve', auth, (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids : []
   if (!ids.length) return res.status(400).json({ error: 'مفيش بلاغات في المجموعة.' })
 
-  const reports = db.reports.filter((r) => ids.includes(r.id) && r.sector === req.user.sector)
-  if (!reports.length) return res.status(404).json({ error: 'مفيش بلاغات من قطاعك في المجموعة دي.' })
+  const sectorReports = db.reports.filter((r) => r.sector === req.user.sector)
+  const requested = new Set(ids)
+  const cluster = findClusters(sectorReports).find((c) => requested.size === c.reportIds.length && c.reportIds.every((id) => requested.has(id)))
+  if (!cluster) return res.status(409).json({ error: 'المجموعة اتغيّرت. حدّث طابور البلاغات وجرّب تاني.' })
+  const reports = sectorReports.filter((report) => requested.has(report.id))
 
   const at = new Date().toISOString()
   const note = String(req.body?.note || '').trim()
@@ -569,11 +654,12 @@ app.post('/api/staff/clusters/resolve', auth, (req, res) => {
       first = report
       report.timeline.push({ status: 'resolved', at, note: note || `المشكلة اتحلت كمجموعة ${reports.length} بلاغ على نفس المكان` })
       const owner = db.users.find((u) => u.id === report.userId)
-      awarded = report.points
-      addTransaction(owner, `بلاغ تم حله — ${report.title}`, awarded, `tx_${report.id}`)
+      awarded = addTransaction(owner, `بلاغ تم حله — ${report.title}`, report.points, `tx_${report.id}`)?.points ?? 0
+      report.pointsAwarded = awarded
       notify(report.userId, 'بلاغك اتحل', '«{0}» اتحل. اتضافتلك {1} نقطة في المحفظة.', 'reports', { 0: report.title, 1: awarded }, { image: report.photo })
     } else {
       report.duplicate = true
+      report.pointsAwarded = 0
       report.timeline.push({ status: 'resolved', at, note: 'مكرر ضمن مجموعة على نفس المكان — اتقفل مع البلاغ الأساسي' })
       notify(report.userId, 'بلاغك اتقفل كمكرر', '«{0}» اتحل مع مجموعة بلاغات على نفس المكان.', 'reports', { 0: report.title })
     }
@@ -723,11 +809,15 @@ app.get('/api/dashboard', auth, (req, res) => {
       country: user.country,
       language: user.language || 'ar',
       places: db.places,
-      embassy: db.embassy,
+      embassy: user.countryCode ? (() => {
+        const embassy = EMBASSIES[user.countryCode]
+        return embassy ? { name: embassy.name.ar, address: embassy.address.ar, phone: embassy.phone, hours: embassy.hours.ar } : null
+      })() : db.embassy,
     })
   }
 
   // الموظف الحكومي: نفس طابور البلاغات
+  if (user.role !== 'staff') return res.json(base)
   const reports = db.reports
     .filter((r) => r.sector === user.sector)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -1268,12 +1358,12 @@ app.post('/api/initiatives', writeLimiter, auth, (req, res) => {
     videoName: videoName ? String(videoName).slice(0, 120) : null,
     videoSize: Number(videoSize) || null,
     status: 'review', // مستنية مراجعة الجهة قبل النقاط
-    points: 100,
+    points: ECONOMY.cleanup,
     createdAt: new Date().toISOString(),
     reviewedAt: null,
   }
   db.initiatives.push(item)
-  notify(req.user.id, 'مبادرتك في المراجعة', '«{0}» وصلت للمراجعة. بعد الموافقة بتاخد 100 نقطة.', 'points', { 0: item.title })
+  notify(req.user.id, 'مبادرتك في المراجعة', '«{0}» وصلت للمراجعة. بعد الموافقة بتاخد {1} نقطة.', 'points', { 0: item.title, 1: item.points })
   saveDb()
   res.json({ initiative: initiativeView(item, req.user) })
 })
@@ -1297,8 +1387,8 @@ app.post('/api/initiatives/:id/review', writeLimiter, auth, (req, res) => {
   item.reviewedAt = new Date().toISOString()
   const owner = db.users.find((u) => u.id === item.userId)
   if (owner) {
-    addTransaction(owner, `مبادرة نظافة معتمدة — ${item.title}`, item.points, `tx_init_${item.id}`)
-    notify(item.userId, 'مبادرتك اتعمدت', '«{0}» اتعمدت واتضافتلك {1} نقطة.', 'points', { 0: item.title, 1: item.points })
+    const earned = addTransaction(owner, `مبادرة نظافة معتمدة — ${item.title}`, item.points, `tx_init_${item.id}`)?.points ?? 0
+    notify(item.userId, 'مبادرتك اتعمدت', '«{0}» اتعمدت واتضافتلك {1} نقطة.', 'points', { 0: item.title, 1: earned })
   }
   saveDb()
   res.json({ initiative: initiativeView(item, req.user) })
@@ -1358,7 +1448,7 @@ app.post('/api/suggestions', writeLimiter, auth, (req, res) => {
     createdAt: new Date().toISOString(),
   }
   db.suggestions.push(sg)
-  notify(req.user.id, 'اقتراحك اتسجل', '«{0}» ظهر للناس تقدر تدعمه. الاقتراحات المعتمدة بتدي 30 نقطة.', 'reports', { 0: sg.title })
+  notify(req.user.id, 'اقتراحك اتسجل', '«{0}» ظهر للناس تقدر تدعمه. الاقتراحات المعتمدة بتدي {1} نقطة.', 'reports', { 0: sg.title, 1: ECONOMY.suggestion })
   saveDb()
   res.json({ suggestion: suggestionView(sg, req.user) })
 })
@@ -1651,7 +1741,7 @@ app.post('/api/account/delete', writeLimiter, auth, async (req, res) => {
 const TICKET_STATUS = ['open', 'answered', 'closed']
 
 // كل رسالة من المواطن للدعم بتكلف 3 نقاط، وأقصى طول 1000 حرف (بالمسافات)
-const MESSAGE_COST = 3
+const MESSAGE_COST = ECONOMY.supportMessage
 const MESSAGE_MAX = 1000
 
 // بنخصم النقاط مرة واحدة بس لكل رسالة: لو الفرونت بعت نفس clientId تاني، مش بنخصم تاني
@@ -1886,6 +1976,7 @@ app.get('/api/verify/status', auth, (req, res) => {
 })
 
 app.post('/api/verify/request', writeLimiter, auth, (req, res) => {
+  if (!/^01[0125]\d{8}$/.test(req.user.phone ?? '')) return res.status(400).json({ error: 'مفيش رقم موبايل مصري مسجل للحساب ده.' })
   if (req.user.verified) return res.status(400).json({ error: 'رقمك متأكد بالفعل.' })
 
   const existing = db.otps[req.user.id]
@@ -2008,6 +2099,14 @@ if (DEMO_MODE) {
     res.json({ ok: true })
   })
 }
+
+// JSON parsing errors may include raw text internally. Never log or echo request contents here.
+app.use((err, _req, res, _next) => {
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'الطلب أكبر من الحد المسموح.' })
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'صيغة الطلب غير صحيحة.' })
+  console.error('API request failed:', err.code ?? err.name ?? 'unknown')
+  res.status(500).json({ error: 'حصل خطأ على السيرفر. جرّب تاني.' })
+})
 
 app.listen(PORT, () => {
   console.log(`لازم API شغال على http://localhost:${PORT}`)

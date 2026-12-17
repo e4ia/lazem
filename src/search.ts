@@ -41,7 +41,7 @@ const PAGES: SearchResult[] = [
   { id: 'p-bills', title: 'الفواتير والمرافق', meta: 'كهربا، غاز، مياه، مصاريف مدرسة', icon: 'receipt', to: '/bills', kind: 'page' },
   { id: 'p-suggestions', title: 'اقتراحات المواطنين', meta: 'اقترح وادعم اقتراحات غيرك', icon: 'idea', to: '/suggestions', kind: 'page' },
   { id: 'p-initiatives', title: 'مبادرة النظافة', meta: 'صور قبل وبعد والنقاط', icon: 'sparkles', to: '/initiatives', kind: 'page' },
-  { id: 'p-tourist', title: 'وضع السائح', meta: 'معالم ومطاعم وفنادق مصر', icon: 'map', to: '/tourist', kind: 'page' },
+  { id: 'p-tourist', title: 'دليل السياحة', meta: 'معالم ومطاعم وفنادق مصر', icon: 'map', to: '/tourist', kind: 'page' },
   { id: 'p-family', title: 'عيلتي', meta: 'ربط العيلة ومكانهم', icon: 'hands', to: '/family', kind: 'page' },
   { id: 'p-privacy', title: 'سياسة الخصوصية', meta: 'إيه اللي بنجمعه عنك ومين بيشوفه', icon: 'lock', to: '/privacy', kind: 'page' },
   { id: 'p-terms', title: 'الشروط والأحكام', meta: 'شروط استخدام التطبيق', icon: 'file', to: '/terms', kind: 'page' },

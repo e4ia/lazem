@@ -1,0 +1,52 @@
+{
+  "report": {
+    "low": 38,
+    "mid": 56,
+    "high": 75
+  },
+  "officialShare": {
+    "numerator": 3,
+    "denominator": 4
+  },
+  "welcome": 50,
+  "cleanup": 100,
+  "suggestion": 30,
+  "school": 200,
+  "attendance": 50,
+  "supportMessage": 3,
+  "studentLevels": {
+    "good": 150,
+    "vgood": 300,
+    "excellent": 450
+  },
+  "goldMilestone": 1000,
+  "redeem": [
+    {
+      "id": "cash",
+      "title": "كاش على المحفظة",
+      "desc": "تحويل فوري على محفظة الموبايل",
+      "rate": 30,
+      "unit": "جنيه",
+      "icon": "cash",
+      "min": 300
+    },
+    {
+      "id": "ration",
+      "title": "رغيف / تموين",
+      "desc": "يضاف لرصيد البطاقة التموينية",
+      "rate": 60,
+      "unit": "رغيف",
+      "icon": "bread",
+      "min": 120
+    },
+    {
+      "id": "net",
+      "title": "باقة إنترنت",
+      "desc": "5 جيجا للموبايل أو البيت",
+      "rate": 1500,
+      "unit": "باقة",
+      "icon": "wifi",
+      "min": 1500
+    }
+  ]
+}

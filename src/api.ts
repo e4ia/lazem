@@ -31,6 +31,9 @@ async function request<T>(path: string, options: { method?: string; body?: unkno
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     const err = new Error((data as { error?: string }).error || t('حصل خطأ في الاتصال بالسيرفر')) as Error & { data?: unknown }
+    if (data.code === 'REPORT_RESTRICTION' && data.restriction) {
+      window.dispatchEvent(new CustomEvent('lazem:report-restriction', { detail: data.restriction }))
+    }
     err.data = data // بعض الردود بتحتاج تفاصيل (زي طلب كود المصادقة الثنائية)
     throw err
   }
@@ -42,10 +45,15 @@ export const api = {
   dashboardAction: (body: { kind: string; id?: string; language?: string }) =>
     request<{ ok: boolean; awarded?: number; language?: string }>('/dashboard/action', { method: 'POST', body }),
 
+  authOptions: () => request<{ demo: boolean; touristEnrollment: boolean }>('/auth/options'),
+
+  touristSignup: (body: TouristSignupInput) =>
+    request<{ token: string; user: User }>('/auth/tourist/signup', { method: 'POST', body }),
+
   signup: (body: { nationalId: string; phone: string; email: string; password: string; username: string }) =>
     request<{ token: string; user: User }>('/auth/signup', { method: 'POST', body }),
 
-  login: (body: { nationalId: string; password: string; code?: string }) =>
+  login: (body: { nationalId: string; password: string; code?: string; countryCode?: string }) =>
     request<{ token: string; user: User }>('/auth/login', { method: 'POST', body }),
 
   demo: (role: DemoRole) =>
@@ -65,6 +73,7 @@ export const api = {
     lat: number | null
     lng: number | null
     photo: string | null
+    helperAnswers?: CaseAnswer[]
   }) => request<{ report: Report }>('/reports', { method: 'POST', body }),
 
   staffReports: () => request<{ reports: Report[]; clusters: ReportCluster[]; sector: string; clusterMin: number }>('/staff/reports'),
@@ -74,7 +83,7 @@ export const api = {
 
   areaStats: () => request<AreaStats>('/area-stats'),
 
-  updateReport: (id: string, body: { action: 'accept' | 'resolve' | 'reject'; note?: string }) =>
+  updateReport: (id: string, body: { action: 'accept' | 'resolve' | 'reject' | 'mark_quality'; note?: string; reason?: QualityReason }) =>
     request<{ report: Report; pointsAwarded: number }>(`/reports/${id}`, { method: 'PATCH', body }),
 
   redeem: (body: { optionId: string; points: number }) =>
@@ -201,11 +210,25 @@ export type OtpRequest = {
   message: string
 }
 
+export type QualityReason = 'false' | 'not_priority' | 'self_service'
+export type QualityThreshold = { count: number; title: string; summary: string }
+export type QualityMark = {
+  reason: QualityReason; label: string; title: string; guidance: string; steps: string[]; count: number;
+  deducted: number; until: string | null; summary: string; complaintReview: boolean
+}
+export type ReportRestriction = QualityMark & { until: string; reportCode: string; next: QualityThreshold | null }
+export type CaseAnswer = { id: string; text?: string }
+export type TouristSignupInput = {
+  nationalId: string; countryCode: string; username: string; password: string; passportPhoto: string; prototypeAcknowledged: boolean
+}
+
 export type User = {
   id: string
   name: string
   username: string
   nationalId: string
+  countryCode?: string | null
+  reportQuality?: { count: number; next: QualityThreshold | null; complaintReview: boolean }
   phone: string
   email: string
   role: 'citizen' | 'staff' | 'police' | 'teacher' | 'student' | 'tourist' | 'dev' | 'support' | 'committee'
@@ -264,6 +287,9 @@ export type Report = {
   cluster?: { id: string; count: number } | null
   /** اتقفل كمكرر ضمن مجموعة */
   duplicate?: boolean
+  pointsAwarded?: number
+  quality?: QualityMark
+  caseHelper?: { verdict: 'self' | 'official'; steps: string[]; answers: CaseAnswer[] }
   id: string
   code: string
   userId: string
@@ -299,6 +325,7 @@ export type Notification = {
   vars?: Record<string, string | number> | null
   /** صورة كبيرة تظهر جوه إشعار الموبايل */
   image?: string | null
+  reportId?: string
 }
 
 export type Bootstrap = {

@@ -7,16 +7,18 @@ import { Icon } from '../components/Icon'
 import { SECTORS, STATUS_LABEL } from '../data'
 import { formatDate, useApp } from '../store'
 import { t } from '../i18n'
+import { WarningProgress } from './ReportQuality'
 
 const FILTERS = [
   { id: 'all', label: t('الكل') },
   { id: 'review', label: t('قيد المراجعة') },
   { id: 'processing', label: t('جاري المعالجة') },
   { id: 'resolved', label: t('تم الحل') },
+  { id: 'rejected', label: t('مرفوض') },
 ]
 
 export function ReportsScreen() {
-  const { reports } = useApp()
+  const { reports, user } = useApp()
   const [filter, setFilter] = useState('all')
   const [open, setOpen] = useState<string | null>(null)
 
@@ -30,6 +32,7 @@ export function ReportsScreen() {
       </header>
 
       <main className="screen__body">
+        {user?.reportQuality && user.reportQuality.count > 0 && <WarningProgress count={user.reportQuality.count} next={user.reportQuality.next} />}
         <div className="chips-row chips-row--scroll">
           {FILTERS.map((f) => (
             <button
@@ -73,6 +76,7 @@ export function ReportsScreen() {
                   <Icon name="chevron-down" size={16} className={'report-card__chevron' + (expanded ? ' is-open' : '')} />
                 </button>
 
+                {r.quality && <div className="report-card__body"><Link className="btn btn--soft btn--sm" to={`/reports/quality/${r.id}`}><Icon name="alert" size={15} /> {r.quality.title}: راجع الخطوات</Link></div>}
                 {expanded && (
                   <div className="report-card__body">
                     {r.photo && <img className="report-card__photo" src={r.photo} alt={t('صورة البلاغ')} />}
@@ -91,9 +95,9 @@ export function ReportsScreen() {
                       ))}
                     </div>
 
-                    <p className="report-card__points">
-                      <Icon name="star" size={14} /> {r.status === 'resolved' ? t('+{0} نقطة اتضافت', { 0: r.points }) : t('+{0} نقطة عند الحل', { 0: r.points })}
-                    </p>
+                    {r.status !== 'rejected' && <p className="report-card__points">
+                      <Icon name="star" size={14} /> {r.duplicate ? 'اتقفل كمكرر بدون نقاط' : r.status === 'resolved' ? t('+{0} نقطة اتضافت', { 0: r.pointsAwarded ?? r.points }) : t('+{0} نقطة عند الحل', { 0: r.points })}
+                    </p>}
                   </div>
                 )}
               </article>

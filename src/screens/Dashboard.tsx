@@ -32,7 +32,7 @@ export function DashboardScreen() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
 
-  const myRole = user?.role === 'citizen' ? 'student' : user?.role
+  const myRole = user?.role
 
   useEffect(() => {
     if (!user) return
@@ -41,6 +41,7 @@ export function DashboardScreen() {
 
   // الدور في المسار لازم يطابق دور المستخدم، إلا لو المسار /dashboard/staff/:staffId
   if (!user) return <Navigate to="/login" replace />
+  if (myRole === 'citizen') return <Navigate to="/home" replace />
   if (routeRole && myRole && routeRole !== myRole) {
     return <Navigate to={`/dashboard/${myRole}`} replace />
   }
@@ -519,13 +520,13 @@ function TouristDashboard({ data, act, busy }: { data: DashboardData; act: (k: s
       </header>
 
       <main className="screen__body">
-        <a href={`tel:${data.embassy?.phone}`} className="dash-primary dash-primary--tourist">
+        {data.embassy?.phone && <a href={`tel:${data.embassy.phone}`} className="dash-primary dash-primary--tourist">
           <Icon name="phone" size={19} />
           <span>{t('اتصل بالسفارة', 'Call the embassy')}</span>
-        </a>
+        </a>}
 
         <button type="button" className="btn btn--ghost btn--block" onClick={() => navigate('/tourist')}>
-          <Icon name="map" size={18} /> {t('وضع السائح الكامل — معالم ومطاعم وفنادق', 'Full tourist mode — landmarks, food, hotels')}
+          <Icon name="map" size={18} /> {t('دليل السياحة: معالم ومطاعم وفنادق', 'Tourism guide: landmarks, food and hotels')}
         </button>
 
         <section className="section">

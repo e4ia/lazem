@@ -3,22 +3,39 @@
 // وده اللي بيمنع البلاغات الوهمية.
 
 import { Icon } from '../components/Icon'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { LogoLockup } from '../components/Logo'
 import { useApp } from '../store'
-import type { DemoRole } from '../api'
+import { api, type DemoRole, type User } from '../api'
+import countryCodes from '../shared/country-codes.json'
 import { isValidEmail, isValidPhone, isValidUsername, parseNationalId } from '../nationalId'
 import { t } from '../i18n'
 
-type Mode = 'login' | 'signup'
+type Mode = 'login' | 'signup' | 'tourist'
+const DEMO_ONLY_NOTICE = 'نسخة تجريبية: ممنوع استخدام مستندات حقيقية أو بيانات مواطنين حقيقيين.'
+const countryNames = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames('ar', { type: 'region' }) : null
+const countries = countryCodes.filter((code) => code !== 'EG').map((code) => ({ code, name: countryNames?.of(code) || code })).sort((a, b) => a.name.localeCompare(b.name, 'ar'))
+const dashboard = (role: User['role']) => role === 'citizen' ? '/home' : role === 'staff' ? '/staff' : `/dashboard/${role}`
+const readPhoto = (file: File) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onload = () => resolve(String(reader.result))
+  reader.onerror = reject
+  reader.readAsDataURL(file)
+})
 
 export function Auth() {
   const navigate = useNavigate()
-  const { signIn, signUp, demoLogin } = useApp()
+  const { signIn, signUp, signUpTourist, demoLogin } = useApp()
 
   const [mode, setMode] = useState<Mode>('login')
   const [nationalId, setNationalId] = useState('')
+  const [demoEnabled, setDemoEnabled] = useState(false)
+  const [touristEnabled, setTouristEnabled] = useState(false)
+  const [foreignLogin, setForeignLogin] = useState(false)
+  const [countryCode, setCountryCode] = useState('')
+  const [passportPhoto, setPassportPhoto] = useState<File | null>(null)
+  const [acknowledged, setAcknowledged] = useState(false)
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -29,28 +46,58 @@ export function Auth() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'' | 'form' | DemoRole>('')
 
-  const idInfo = parseNationalId(nationalId)
+  useEffect(() => {
+    api.authOptions().then((options) => {
+      setDemoEnabled(options.demo)
+      setTouristEnabled(options.touristEnrollment)
+    }).catch(() => {})
+  }, [])
+
+  const foreign = mode === 'tourist' || (mode === 'login' && foreignLogin)
+  const idInfo = foreign ? null : parseNationalId(nationalId, demoEnabled)
+
+  function selectMode(next: Mode) {
+    setMode(next); setErrors({}); setNationalId(''); setPassword(''); setShowPassword(false)
+    setForeignLogin(false); setCountryCode(''); setPassportPhoto(null); setAcknowledged(false)
+    setNeedsTwoFactor(false); setTwoFactorCode('')
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     const next: Record<string, string> = {}
 
-    if (!idInfo) next.nationalId = t('اكتب رقم قومي صحيح مكوّن من 14 رقم')
+    if (foreign) {
+      if (!countryCode) next.countryCode = 'اختار بلد إصدار الهوية.'
+      if (!/^[a-z0-9][a-z0-9 -]{2,22}[a-z0-9]$/i.test(nationalId.trim()) || !/^[a-z0-9]{4,20}$/i.test(nationalId.replace(/[ -]/g, ''))) next.nationalId = 'اكتب رقم هوية تجريبي من ٤ إلى ٢٠ حرفًا إنجليزيًا أو رقمًا.'
+    } else if (!idInfo) next.nationalId = t('اكتب رقم قومي صحيح مكوّن من 14 رقم')
+    if (mode === 'tourist') {
+      if (!passportPhoto || !['image/jpeg', 'image/png'].includes(passportPhoto.type) || passportPhoto.size > 2 * 1024 * 1024) next.passport = 'اختار صورة اختبار بصيغة JPEG أو PNG وبحجم لا يتعدى ٢ ميجابايت.'
+      if (!acknowledged) next.acknowledged = 'أكّد إن كل البيانات والصورة تجريبية.'
+      if (!isValidUsername(username)) next.username = t('الاسم من 3 لـ 20 حرف إنجليزي أو رقم أو _')
+    }
     if (mode === 'signup') {
       if (!isValidPhone(phone)) next.phone = t('رقم الموبايل لازم 11 رقم ويبدأ بـ 010 أو 011 أو 012 أو 015')
       if (!isValidEmail(email)) next.email = t('اكتب إيميل صحيح')
       if (!isValidUsername(username)) next.username = t('الاسم من 3 لـ 20 حرف إنجليزي أو رقم أو _')
     }
-    if (password.length < 6) next.password = t('الباسورد 6 حروف على الأقل')
+    if (password.length < (mode === 'tourist' ? 8 : 6) || password.length > 128) next.password = mode === 'tourist' ? 'كلمة المرور من ٨ إلى ١٢٨ حرف.' : 'كلمة المرور من ٦ إلى ١٢٨ حرف.'
 
     setErrors(next)
     if (Object.keys(next).length > 0) return
 
     setBusy('form')
     try {
-      if (mode === 'login') await signIn(nationalId, password, needsTwoFactor ? twoFactorCode : undefined)
-      else await signUp({ nationalId, phone, email, password, username })
-      navigate('/home', { replace: true })
+      if (mode === 'login') {
+        const user = await signIn(nationalId.trim(), password, needsTwoFactor ? twoFactorCode : undefined, foreign ? countryCode : undefined)
+        navigate(dashboard(user.role), { replace: true })
+      } else if (mode === 'tourist' && passportPhoto) {
+        const user = await signUpTourist({ nationalId, countryCode, username, password, passportPhoto: await readPhoto(passportPhoto), prototypeAcknowledged: acknowledged })
+        setPassportPhoto(null)
+        navigate(dashboard(user.role), { replace: true })
+      } else {
+        await signUp({ nationalId, phone, email, password, username })
+        navigate('/home', { replace: true })
+      }
     } catch (err) {
       // السيرفر بيطلب كود المصادقة الثنائية لو الحساب مفعّل عنده
       const payload = (err as Error & { data?: { twoFactor?: boolean } }).data
@@ -76,9 +123,9 @@ export function Auth() {
   }
 
   return (
-    <div className="auth">
+    <div className={mode === 'tourist' ? 'auth auth--tourist' : 'auth'}>
       <div className="auth__hero">
-        <LogoLockup markSize={92} wordSize={40} taglineSize={12.5} />
+        <LogoLockup markSize={mode === 'tourist' ? 46 : 92} wordSize={mode === 'tourist' ? 28 : 40} taglineSize={12.5} />
       </div>
 
       <div className="auth__card">
@@ -88,31 +135,48 @@ export function Auth() {
             role="tab"
             aria-selected={mode === 'login'}
             className={mode === 'login' ? 'is-active' : ''}
-            onClick={() => { setMode('login'); setErrors({}) }}
+            onClick={() => selectMode('login')} disabled={!!busy}
           >{t('تسجيل الدخول')}</button>
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'signup'}
             className={mode === 'signup' ? 'is-active' : ''}
-            onClick={() => { setMode('signup'); setErrors({}) }}
+            onClick={() => selectMode('signup')} disabled={!!busy}
           >{t('حساب جديد')}</button>
+          {touristEnabled && <button type="button" role="tab" aria-selected={mode === 'tourist'} className={mode === 'tourist' ? 'is-active' : ''} disabled={!!busy} onClick={() => selectMode('tourist')}>{t('سائح')}</button>}
         </div>
 
+        <p className="prototype-notice"><Icon name="shield-check" size={17} /> {DEMO_ONLY_NOTICE}</p>
+        {mode === 'login' && touristEnabled && <label className="prototype-check">
+          <input type="checkbox" checked={foreignLogin} disabled={!!busy} onChange={(e) => {
+            setForeignLogin(e.target.checked); setNationalId(''); setErrors({}); setNeedsTwoFactor(false); setTwoFactorCode('')
+          }} /> الدخول بهوية أجنبية
+        </label>}
         {errors.form && <p className="form-error">{errors.form}</p>}
 
         <form onSubmit={submit} noValidate>
+          {foreign && <label className="field">
+            <span className="field__label">بلد إصدار الهوية (رمز الدولة)</span>
+            <div className="field__box"><Icon name="globe" size={19} />
+              <select value={countryCode} onChange={(e) => setCountryCode(e.target.value)}>
+                <option value="">اختار الدولة</option>
+                {countries.map(({ code, name }) => <option key={code} value={code}>{name} ({code})</option>)}
+              </select>
+            </div>
+            {errors.countryCode && <span className="field__error">{errors.countryCode}</span>}
+          </label>}
           <label className="field">
-            <span className="field__label">{t('الرقم القومي')}</span>
+            <span className="field__label">{foreign ? 'رقم الهوية الأجنبية التجريبي' : t('الرقم القومي')}</span>
             <div className={'field__box' + (errors.nationalId ? ' has-error' : '')}>
               <Icon name="id" size={19} className="field__icon" />
               <input
-                inputMode="numeric"
+                inputMode={foreign ? 'text' : 'numeric'}
                 autoComplete="username"
-                placeholder={t('أدخل 14 رقم')}
-                maxLength={14}
+                placeholder={foreign ? 'TEST-0001' : t('أدخل 14 رقم')}
+                maxLength={foreign ? 24 : 14}
                 value={nationalId}
-                onChange={(e) => setNationalId(e.target.value.replace(/\D/g, ''))}
+                onChange={(e) => setNationalId(foreign ? e.target.value.replace(/[^a-z0-9 -]/gi, '').toUpperCase() : e.target.value.replace(/\D/g, ''))}
               />
             </div>
             {errors.nationalId && <span className="field__error">{errors.nationalId}</span>}
@@ -165,6 +229,8 @@ export function Auth() {
                 type={showPassword ? 'text' : 'password'}
                 placeholder="••••••••"
                 value={password}
+                maxLength={128}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 onChange={(e) => setPassword(e.target.value)}
               />
               <button
@@ -197,7 +263,7 @@ export function Auth() {
             </label>
           )}
 
-          {mode === 'signup' && (
+          {mode !== 'login' && (
             <label className="field">
               <span className="field__label">{t('اسم المستخدم')}</span>
               <div className={'field__box' + (errors.username ? ' has-error' : '')}>
@@ -218,21 +284,30 @@ export function Auth() {
             </label>
           )}
 
+          {mode === 'tourist' && <>
+            <label className="field">
+              <span className="field__label">صورة جواز سفر تجريبية</span>
+              <div className="field__box"><input type="file" accept="image/jpeg,image/png" onChange={(e) => setPassportPhoto(e.target.files?.[0] ?? null)} /></div>
+              <span className="field__hint">JPEG أو PNG، حتى ٢ ميجابايت. الصورة بتتفحص ومش بتتخزّن.</span>
+              {errors.passport && <span className="field__error">{errors.passport}</span>}
+            </label>
+            <label className="prototype-check"><input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} /> البيانات والصورة للاختبار فقط.</label>
+            {errors.acknowledged && <p className="form-error">{errors.acknowledged}</p>}
+          </>}
+
           <button type="submit" className="btn btn--primary btn--block" disabled={busy === 'form'}>
             {busy === 'form' ? <Icon name="loader" size={20} className="spin" /> : mode === 'login' ? t('دخول') : t('إنشاء الحساب')}
           </button>
         </form>
 
-        <div className="auth__demo">
+        {demoEnabled && mode !== 'tourist' && <div className="auth__demo">
           <span>{t('دخول تجريبي سريع')}</span>
           <div className="auth__demo-btns">
             {([
               ['citizen', t('مواطن')],
               ['staff', t('موظف')],
-              ['police', t('شرطي')],
               ['teacher', t('مدرس')],
               ['student', t('طالب')],
-              ['tourist', t('سائح')],
               ['support', t('دعم')],
               ['dev', t('مطوّر')],
               ['committee', t('لجنة')],
@@ -242,7 +317,7 @@ export function Auth() {
               </button>
             ))}
           </div>
-        </div>
+        </div>}
 
         <p className="auth__terms">
           <Icon name="shield-check" size={15} />{t('البيانات في النسخة دي تجريبية ومحفوظة على السيرفر المحلي.')}</p>

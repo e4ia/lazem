@@ -183,7 +183,7 @@ export function ProfileScreen() {
         <section className="section">
           <div className="section__head"><h2>{t('بيانات الحساب')}</h2></div>
           <div className="kv">
-            <div className="kv__row"><span>{t('الرقم القومي')}</span><strong dir="ltr">{maskId(user?.nationalId ?? '')}</strong></div>
+            <div className="kv__row"><span>{user?.countryCode ? 'بلد إصدار الهوية' : t('الرقم القومي')}</span><strong dir="ltr">{user?.countryCode || maskId(user?.nationalId ?? '')}</strong></div>
             <div className="kv__row"><span>{t('اسم المستخدم')}</span><strong dir="ltr">@{user?.username ?? ''}</strong></div>
             <div className="kv__row"><span>{t('الموبايل')}</span><strong dir="ltr">{user?.phone ?? ''}</strong></div>
             <div className="kv__row"><span>{t('الدور')}</span><strong>{ROLE_LABEL[user?.role ?? 'citizen'] ?? t('مواطن')}</strong></div>

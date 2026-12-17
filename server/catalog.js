@@ -1,3 +1,5 @@
+import { ECONOMY } from './shared.js'
+
 // بيانات ثابتة بيستخدمها السيرفر والفرونت (قطاعات، طوارئ، طرق الاستبدال)
 
 export const SECTORS = [
@@ -18,21 +20,15 @@ export const EMERGENCY = [
   { name: 'الطرق السريعة', number: '136', icon: 'road' },
 ]
 
-export const REDEEM_OPTIONS = [
-  { id: 'cash', title: 'كاش على المحفظة', desc: 'تحويل فوري على محفظة الموبايل', rate: 30, unit: 'جنيه', icon: 'cash', min: 300 },
-  { id: 'ration', title: 'رغيف / تموين', desc: 'يضاف لرصيد البطاقة التموينية', rate: 60, unit: 'رغيف', icon: 'bread', min: 120 },
-  { id: 'net', title: 'باقة إنترنت', desc: '5 جيجا للموبايل أو البيت', rate: 1500, unit: 'باقة', icon: 'wifi', min: 1500 },
-]
+export const REDEEM_OPTIONS = ECONOMY.redeem
+export const REPORT_POINTS = ECONOMY.report
 
-// جدول النقاط الثابت — هو نفسه اللي بيتعرض في التطبيق، ومفيش رقم بيتحسب بعيد عنه
 export const POINTS_TABLE = [
-  { id: 'report_low', title: 'بلاغ عادي اتحل', points: 50, note: 'خطر منخفض، بيأثر على الشارع' },
-  { id: 'report_mid', title: 'بلاغ متوسط اتحل', points: 75, note: 'بيأثر على ناس كتير كل يوم' },
-  { id: 'report_high', title: 'بلاغ طارئ اتحل (إنقاذ)', points: 150, note: 'خطر على حياة الناس' },
-  { id: 'cleanup', title: 'مبادرة نظافة معتمدة', points: 100, note: 'صور قبل وبعد وفيديو اتقبلوا' },
-  { id: 'suggestion', title: 'اقتراح معتمد', points: 30, note: 'اتوافق عليه من الجهة' },
-  { id: 'school', title: 'تفوق دراسي', points: 200, note: 'من جيد إلى متفوق' },
+  { id: 'report_low', title: 'بلاغ عادي اتحل', points: REPORT_POINTS.low, note: 'خطر منخفض، بيأثر على الشارع' },
+  { id: 'report_mid', title: 'بلاغ متوسط اتحل', points: REPORT_POINTS.mid, note: 'بيأثر على ناس كتير كل يوم' },
+  { id: 'report_high', title: 'بلاغ طارئ اتحل (إنقاذ)', points: REPORT_POINTS.high, note: 'خطر على حياة الناس' },
+  { id: 'cleanup', title: 'مبادرة نظافة معتمدة', points: ECONOMY.cleanup, note: 'صور قبل وبعد وفيديو اتقبلوا' },
+  { id: 'suggestion', title: 'اقتراح معتمد', points: ECONOMY.suggestion, note: 'اتوافق عليه من الجهة' },
+  { id: 'school', title: 'تفوق دراسي', points: ECONOMY.school, note: 'من جيد إلى متفوق' },
+  { id: 'attendance', title: 'حضور كامل الشهر', points: ECONOMY.attendance, note: 'بعد اعتماد المدرس' },
 ]
-
-// نقاط البلاغ حسب شدته (نفس جدول النقاط)
-export const REPORT_POINTS = { low: 50, mid: 75, high: 150 }

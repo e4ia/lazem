@@ -3,6 +3,7 @@
 
 import crypto from 'node:crypto'
 import { promisify } from 'node:util'
+import { DEMO_IDENTITIES, DEMO_MODE, ECONOMY } from './shared.js'
 
 const scryptAsync = promisify(crypto.scrypt)
 
@@ -22,6 +23,7 @@ const daysAgo = (d) => new Date(now - d * 24 * 60 * 60 * 1000).toISOString()
 const minsAgo = (m) => new Date(now - m * 60 * 1000).toISOString()
 
 export function buildSeed() {
+  if (!DEMO_MODE) throw new Error('Demo mode is required')
   const users = [
     // المواطن التجريبي (مستخدم الديمو)
     {
@@ -33,7 +35,7 @@ export function buildSeed() {
       username: 'moheeb',
       role: 'citizen',
       sector: null,
-      points: 1240,
+      points: 0,
       governorate: 'الجيزة',
       ...hashPassword('123456'),
       createdAt: daysAgo(30),
@@ -78,7 +80,7 @@ export function buildSeed() {
       username: 'sara',
       role: 'citizen',
       sector: null,
-      points: 310,
+      points: 0,
       governorate: 'القاهرة',
       ...hashPassword('123456'),
       createdAt: daysAgo(20),
@@ -101,7 +103,7 @@ export function buildSeed() {
     {
       id: 'u_student', name: 'يوسف مهيب', nationalId: '30811251234577',
       phone: '01122334455', email: 'youssef@lazem.app', username: 'youssef',
-      role: 'student', sector: 'education', points: 480, governorate: 'الجيزة', rank: 3, prevRank: 5,
+      role: 'student', sector: 'education', points: 0, governorate: 'الجيزة', rank: 3, prevRank: 5,
       school: 'مدرسة الجيزة الإعدادية المشتركة', class: '٢ إعدادي / ب', schoolCode: 'GZ-14-2207',
       studentCode: 'ST-GZ-2207',
       ...hashPassword('123456'), createdAt: daysAgo(45),
@@ -128,7 +130,7 @@ export function buildSeed() {
     {
       id: 'u_tourist', name: 'Lena Fischer', nationalId: '29901011234583',
       phone: '01555667799', email: 'lena@lazem.app', username: 'lena',
-      role: 'tourist', sector: null, points: 120, governorate: 'القاهرة',
+      role: 'tourist', sector: null, points: 0, governorate: 'القاهرة',
       country: 'ألمانيا', language: 'ar',
       ...hashPassword('123456'), createdAt: daysAgo(3),
     },
@@ -147,7 +149,7 @@ export function buildSeed() {
       lng: 31.2115,
       photo: null,
       status: 'resolved',
-      points: 50,
+      points: ECONOMY.report.low,
       createdAt: daysAgo(5),
       updatedAt: daysAgo(4),
       timeline: [
@@ -168,7 +170,7 @@ export function buildSeed() {
       lng: 31.2089,
       photo: null,
       status: 'processing',
-      points: 50,
+      points: ECONOMY.report.low,
       createdAt: daysAgo(7),
       updatedAt: daysAgo(6),
       timeline: [
@@ -188,7 +190,7 @@ export function buildSeed() {
       lng: 31.2109,
       photo: null,
       status: 'review',
-      points: 50,
+      points: ECONOMY.report.low,
       createdAt: daysAgo(9),
       updatedAt: daysAgo(9),
       timeline: [{ status: 'review', at: daysAgo(9), note: 'تم استلام البلاغ' }],
@@ -206,7 +208,7 @@ export function buildSeed() {
       lng: 31.3309,
       photo: null,
       status: 'review',
-      points: 50,
+      points: ECONOMY.report.low,
       createdAt: daysAgo(1),
       updatedAt: daysAgo(1),
       timeline: [{ status: 'review', at: daysAgo(1), note: 'تم استلام البلاغ' }],
@@ -223,7 +225,7 @@ export function buildSeed() {
       lng: 31.3405,
       photo: null,
       status: 'review',
-      points: 50,
+      points: ECONOMY.report.low,
       createdAt: daysAgo(2),
       updatedAt: daysAgo(2),
       timeline: [{ status: 'review', at: daysAgo(2), note: 'تم استلام البلاغ' }],
@@ -231,18 +233,27 @@ export function buildSeed() {
   ]
 
   const transactions = [
-    { id: 't1', userId: 'u_citizen', title: 'بلاغ تم حله — صندوق قمامة مكسور', points: 50, createdAt: daysAgo(4) },
-    { id: 't2', userId: 'u_citizen', title: 'مكافأة تفوق دراسي', points: 200, createdAt: daysAgo(14) },
-    { id: 't3', userId: 'u_citizen', title: 'استبدال: 2 جيجا إنترنت', points: -200, createdAt: daysAgo(18) },
-    { id: 't4', userId: 'u_citizen', title: 'تنظيف منطقة — قبل وبعد', points: 100, createdAt: daysAgo(22) },
-    { id: 't5', userId: 'u_citizen', title: 'رصيد ترحيبي من مبادرة لازم', points: 1090, createdAt: daysAgo(30) },
-    { id: 't6', userId: 'u_sara', title: 'بلاغات واقتراحات', points: 310, createdAt: daysAgo(10) },
+    { id: 't1', userId: 'u_citizen', title: 'بلاغ تم حله — صندوق قمامة مكسور', points: ECONOMY.report.low, createdAt: daysAgo(4) },
+    { id: 't2', userId: 'u_citizen', title: 'مكافأة تفوق دراسي', points: ECONOMY.school, createdAt: daysAgo(14) },
+    { id: 't3', userId: 'u_citizen', title: 'استبدال: ٢ رغيف على البطاقة التموينية', points: -ECONOMY.redeem.find((option) => option.id === 'ration').min, createdAt: daysAgo(18) },
+    { id: 't4', userId: 'u_citizen', title: 'تنظيف منطقة — قبل وبعد', points: ECONOMY.cleanup, createdAt: daysAgo(22) },
+    { id: 't5', userId: 'u_citizen', title: 'رصيد تجريبي سابق', points: 1010, createdAt: daysAgo(30) },
+    { id: 't6', userId: 'u_sara', title: 'رصيد تجريبي سابق', points: 310, createdAt: daysAgo(10) },
+    { id: 't_t1', userId: 'u_tourist', title: 'رصيد تجريبي سابق', points: 120, createdAt: daysAgo(3) },
     // نقاط الطالب — آخر أسبوع
-    { id: 't_s1', userId: 'u_student', title: 'نقاط تفوق اعتمدها أ. منى عبد الرحمن', points: 100, createdAt: daysAgo(1) },
-    { id: 't_s2', userId: 'u_student', title: 'حضور كامل الشهر', points: 50, createdAt: daysAgo(3) },
-    { id: 't_s3', userId: 'u_student', title: 'المركز الأول في مسابقة الرياضيات', points: 200, createdAt: daysAgo(5) },
-    { id: 't_s4', userId: 'u_student', title: 'رصيد ترحيبي من مبادرة لازم', points: 130, createdAt: daysAgo(20) },
+    { id: 't_s1', userId: 'u_student', title: 'مكافأة مسابقة مدرسية سابقة', points: 100, createdAt: daysAgo(1) },
+    { id: 't_s2', userId: 'u_student', title: 'حضور كامل الشهر', points: ECONOMY.attendance, createdAt: daysAgo(3) },
+    { id: 't_s3', userId: 'u_student', title: 'المركز الأول في مسابقة الرياضيات', points: ECONOMY.school, createdAt: daysAgo(5) },
+    { id: 't_s4', userId: 'u_student', title: 'رصيد تجريبي سابق', points: 130, createdAt: daysAgo(20) },
   ]
+
+  for (const user of users) {
+    const fixture = DEMO_IDENTITIES[user.nationalId]
+    if (fixture?.id !== user.id) throw new Error('Demo identity fixture mismatch')
+    user.demoFixture = true
+    user.governorate = fixture.governorate
+    user.points = transactions.filter((tx) => tx.userId === user.id).reduce((sum, tx) => sum + tx.points, 0)
+  }
 
   // خمس بلاغات على نفس المكان (نفس القطاع وقريبين من بعض) — دي المجموعة اللي
   // الموظف بيشوفها كـ«مشكلة أكبر من بلاغ واحد». وبلاغات محلولة الشهر ده للمنطقة.
@@ -267,7 +278,7 @@ export function buildSeed() {
     photo: null,
     status: c.status,
     code: 'LZM-2026-' + c.id.slice(-2) + '01',
-    points: 50,
+    points: ECONOMY.report.mid,
     createdAt: daysAgo(c.age),
     updatedAt: daysAgo(c.age),
     timeline: [{ status: c.status, at: daysAgo(c.age), note: 'البلاغ اتسجل من التطبيق' }],
@@ -293,7 +304,7 @@ export function buildSeed() {
     photo: null,
     status: 'resolved',
     code: 'LZM-2026-' + r.id.slice(-2) + '77',
-    points: 50,
+    points: ECONOMY.report.low,
     createdAt: daysAgo(r.age + 2),
     updatedAt: daysAgo(r.age),
     timeline: [
@@ -309,7 +320,7 @@ export function buildSeed() {
       userId: 'u_citizen',
       title: 'بلاغك اتحل',
       body: '«{0}» اتحل. اتضافتلك {1} نقطة في المحفظة.',
-      vars: { 0: 'صندوق القمامة في شارع التحرير', 1: 50 },
+      vars: { 0: 'صندوق القمامة في شارع التحرير', 1: ECONOMY.report.low },
       category: 'reports',
       read: false,
       createdAt: daysAgo(0.2),
@@ -329,7 +340,7 @@ export function buildSeed() {
       userId: 'u_citizen',
       title: 'تم الاستبدال',
       body: '{0} — اخصمنا {1} نقطة من رصيدك.',
-      vars: { 0: 'باقة إنترنت', 1: 1500 },
+      vars: { 0: '٢ رغيف على البطاقة التموينية', 1: ECONOMY.redeem.find((option) => option.id === 'ration').min },
       category: 'points',
       read: true,
       createdAt: daysAgo(2),
@@ -338,8 +349,8 @@ export function buildSeed() {
       id: 'n4',
       userId: 'u_citizen',
       title: 'بلاغك وصل',
-      body: 'بلاغ «{0}» وصل لجهة {1}. هتاخد 50 نقطة لما يتحل.',
-      vars: { 0: 'مطب كوبري الجيزة', 1: 'النقل' },
+      body: 'بلاغ «{0}» وصل لجهة {1}. هتاخد {2} نقطة لما يتحل.',
+      vars: { 0: 'مطب كوبري الجيزة', 1: 'النقل', 2: ECONOMY.report.low },
       category: 'reports',
       read: true,
       createdAt: daysAgo(6),
@@ -370,9 +381,9 @@ export function buildSeed() {
     {
       id: 'c_1', name: '٢ إعدادي / ب', students: 32,
       roster: [
-        { id: 'st_1', name: 'يوسف مهيب', code: 'ST-GZ-2207', points: 480, pending: 100, reason: 'المركز الأول في مسابقة الرياضيات' },
-        { id: 'st_2', name: 'ملك سامي', code: 'ST-GZ-2211', points: 260, pending: 50, reason: 'حضور كامل الشهر' },
-        { id: 'st_3', name: 'أحمد جمال', code: 'ST-GZ-2214', points: 120, pending: 200, reason: 'تفوق دراسي — فصل أول' },
+        { id: 'st_1', name: 'يوسف مهيب', code: 'ST-GZ-2207', points: users.find((u) => u.id === 'u_student').points, pending: 100, reason: 'المركز الأول في مسابقة الرياضيات' },
+        { id: 'st_2', name: 'ملك سامي', code: 'ST-GZ-2211', points: 260, pending: ECONOMY.attendance, reason: 'حضور كامل الشهر' },
+        { id: 'st_3', name: 'أحمد جمال', code: 'ST-GZ-2214', points: 120, pending: ECONOMY.school, reason: 'تفوق دراسي — فصل أول' },
         { id: 'st_4', name: 'نور الدين حسن', code: 'ST-GZ-2219', points: 60, pending: 0, reason: '' },
       ],
     },
@@ -437,7 +448,7 @@ export function buildSeed() {
       description: 'جمعنا ١٤ متطوع من أهل المنطقة، شلنا المخلفات ودهنّا السور، وزرعنا ٦ شجرات ظل. الشغل خلص يوم الجمعة.',
       beforePhoto: '/initiatives/before_square.jpg', afterPhoto: '/initiatives/after_square.jpg',
       videoName: 'cleanup-square.mp4', videoSize: 8_400_000, demoPhotos: true,
-      status: 'approved', points: 100, createdAt: daysAgo(12), reviewedAt: daysAgo(11),
+      status: 'approved', points: ECONOMY.cleanup, createdAt: daysAgo(12), reviewedAt: daysAgo(11),
     },
     {
       id: 'in_2', userId: 'u_other2', authorName: 'هدى الشريف',
@@ -445,7 +456,7 @@ export function buildSeed() {
       description: 'الأعمدة كانت مكتوبة بإعلانات. اشترينا الدهان وجمّعنا ٨ متطوعين، والشغل محتاج مراجعة الجهة قبل اعتماد النقاط.',
       beforePhoto: '/initiatives/before_wall.jpg', afterPhoto: '/initiatives/after_wall.jpg',
       videoName: 'paint-columns.mp4', videoSize: 5_100_000, demoPhotos: true,
-      status: 'review', points: 100, createdAt: daysAgo(2), reviewedAt: null,
+      status: 'review', points: ECONOMY.cleanup, createdAt: daysAgo(2), reviewedAt: null,
     },
   ]
 
@@ -576,6 +587,6 @@ export function buildSeed() {
     securityReports, assistance, classes, places, embassy, announcements,
     family, grades, devices,
     ration, rationPurchases, bills, receipts, suggestions, initiatives, tickets,
-    sessions: {}, meta: { seededAt: new Date().toISOString() },
+    sessions: {}, meta: { seededAt: new Date().toISOString(), economyVersion: 2 },
   }
 }

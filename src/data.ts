@@ -1,3 +1,5 @@
+import economy from './shared/economy.json'
+
 // ثوابت الواجهة: القطاعات، أرقام الطوارئ، قواعد النقاط، وبنود القائمة.
 // الأسماء والأيقونات والألوان هنا؛ والسيرفر عنده نفس الـ ids للتحقق.
 
@@ -129,18 +131,16 @@ export const GOVERNORATES: Record<string, string> = {
 }
 
 export const EARN_RULES = [
-  { title: 'بلاغ تم حله', points: 50, icon: 'check', note: 'بعد ما الجهة تأكد الحل' },
-  { title: 'بلاغ طارئ (إنقاذ)', points: 150, icon: 'alert', note: 'خطر على حياة الناس' },
-  { title: 'تنظيف أو تحسين منطقة', points: 100, icon: 'sparkles', note: 'بصور قبل وبعد' },
-  { title: 'اقتراح معتمد', points: 30, icon: 'idea', note: 'اتوافق عليه الجهة' },
-  { title: 'تفوق دراسي', points: 200, icon: 'star', note: 'من جيد إلى متفوق' },
+  { title: 'بلاغ عادي اتحل', points: economy.report.low, icon: 'check', note: 'بعد ما الجهة تأكد الحل' },
+  { title: 'بلاغ متوسط اتحل', points: economy.report.mid, icon: 'file', note: 'بيأثر على ناس كتير كل يوم' },
+  { title: 'بلاغ طارئ اتحل (إنقاذ)', points: economy.report.high, icon: 'alert', note: 'خطر على حياة الناس' },
+  { title: 'مبادرة نظافة معتمدة', points: economy.cleanup, icon: 'sparkles', note: 'بصور قبل وبعد' },
+  { title: 'اقتراح معتمد', points: economy.suggestion, icon: 'idea', note: 'اتوافق عليه من الجهة' },
+  { title: 'تفوق دراسي', points: economy.school, icon: 'star', note: 'من جيد إلى متفوق' },
+  { title: 'حضور كامل الشهر', points: economy.attendance, icon: 'school', note: 'بعد اعتماد المدرس' },
 ]
 
-export const REDEEM_OPTIONS = [
-  { id: 'cash', title: 'كاش على المحفظة', desc: 'تحويل فوري على محفظة الموبايل', rate: 30, unit: 'جنيه', icon: 'cash', min: 300 },
-  { id: 'ration', title: 'رغيف / تموين', desc: 'يضاف لرصيد البطاقة التموينية', rate: 60, unit: 'رغيف', icon: 'bread', min: 120 },
-  { id: 'net', title: 'باقة إنترنت', desc: '5 جيجا للموبايل أو البيت', rate: 1500, unit: 'باقة', icon: 'wifi', min: 1500 },
-]
+export const REDEEM_OPTIONS = economy.redeem
 
 export const STATUS_LABEL: Record<string, string> = {
   review: 'قيد المراجعة',

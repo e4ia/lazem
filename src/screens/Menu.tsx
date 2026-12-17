@@ -11,7 +11,7 @@ export function MenuScreen() {
   const navigate = useNavigate()
   const { user, points, signOut } = useApp()
 
-  const maskedId = user ? user.nationalId.slice(0, 4) + '••••••••' + user.nationalId.slice(-2) : ''
+  const maskedId = user?.nationalId ? user.nationalId.slice(0, 4) + '••••••••' + user.nationalId.slice(-2) : ''
 
   async function logout() {
     await signOut()
@@ -33,7 +33,7 @@ export function MenuScreen() {
           <div className="profile-card__text">
             <h2>{user?.name}</h2>
             <p className="handle" dir="ltr">@{user?.username}</p>
-            <span className="profile-card__verified"><Icon name="id" size={13} /> {t('مسجّل بالرقم القومي {0}', { 0: maskedId })}</span>
+            <span className="profile-card__verified"><Icon name="id" size={13} /> {user?.countryCode ? `سائح · ${user.countryCode}` : t('مسجّل بالرقم القومي {0}', { 0: maskedId })}</span>
           </div>
           <div className="profile-card__points">
             <strong>{formatNum(points)}</strong>
@@ -42,7 +42,7 @@ export function MenuScreen() {
         </button>
 
         <section className="section">
-          <div className="section__head"><h2>{t('حسابي')}</h2></div>
+          <div className="section__head"><h2>{t('روابط سريعة')}</h2></div>
           <div className="list">
             <button type="button" className="row" onClick={() => navigate('/profile')}>
               <span className="row__icon"><Icon name="user" size={19} /></span>
@@ -95,7 +95,7 @@ export function MenuScreen() {
             <button type="button" className="row" onClick={() => navigate('/tourist')}>
               <span className="row__icon"><Icon name="map" size={19} /></span>
               <span className="row__text">
-                <span className="row__title">{t('وضع السائح')}</span>
+                <span className="row__title">{t('دليل السياحة')}</span>
                 <span className="row__meta">{t('معالم مصر ومطاعمها وفنادقها، عربي وإنجليزي وفرنسي')}</span>
               </span>
               <Icon name="chevron-left" size={18} />

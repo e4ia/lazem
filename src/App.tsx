@@ -1,6 +1,6 @@
 // المسارات (Routes) — كل شاشة في التطبيق ليها لينك.
 
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { useState, type ReactNode } from 'react'
 import { Sidebar } from './components/Sidebar'
 import { Shortcuts } from './components/Shortcuts'
@@ -15,6 +15,7 @@ import { Splash } from './screens/Splash'
 import { Auth } from './screens/Auth'
 import { HomeScreen } from './screens/Home'
 import { ReportScreen } from './screens/Report'
+import { AccountRestrictionScreen, ReportQualityScreen } from './screens/ReportQuality'
 import { ReportsScreen } from './screens/Reports'
 import { WalletScreen } from './screens/Wallet'
 import { MenuScreen } from './screens/Menu'
@@ -48,7 +49,8 @@ function RequireUser({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
-  const { booting } = useApp()
+  const { booting, restriction, dismissRestriction } = useApp()
+  const navigate = useNavigate()
   // نافذة الاختصارات — بتتفتح من ? أو من الشريط الجانبي
   const [showShortcuts, setShowShortcuts] = useState(false)
 
@@ -63,6 +65,8 @@ export default function App() {
     )
   }
 
+  if (restriction) return <div className="app-shell"><div className="app-main"><AccountRestrictionScreen restriction={restriction} onBack={() => { dismissRestriction(); navigate('/login', { replace: true }) }} /></div></div>
+
   return (
     <div className="app-shell">
       {/* الشريط الجانبي للتابلت والديسكتوب — على الموبايل بيختفي */}
@@ -74,6 +78,7 @@ export default function App() {
         <Route path="/login" element={<Auth />} />
         <Route path="/home" element={<RequireUser><HomeScreen /></RequireUser>} />
         <Route path="/report" element={<RequireUser><ReportScreen /></RequireUser>} />
+        <Route path="/reports/quality/:reportId" element={<RequireUser><ReportQualityScreen /></RequireUser>} />
         <Route path="/reports" element={<RequireUser><ReportsScreen /></RequireUser>} />
         <Route path="/wallet" element={<RequireUser><WalletScreen /></RequireUser>} />
         <Route path="/menu" element={<RequireUser><MenuScreen /></RequireUser>} />

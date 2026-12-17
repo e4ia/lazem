@@ -7,11 +7,12 @@ import { ScreenHeader } from '../components/ScreenHeader'
 import { Icon } from '../components/Icon'
 import { SectorMark } from '../components/SectorMark'
 import { MapView } from '../components/MapView'
+import { CaseHelper } from '../components/CaseHelper'
 import { EmergencyButton } from '../components/Emergency'
 import { LANDMARKS, SECTORS, SEVERITIES, STATUS_STEPS, SUBCATEGORIES, type SectorId } from '../data'
 import { useApp } from '../store'
 import { fileToDataUrl } from '../image'
-import type { Report } from '../api'
+import type { CaseAnswer, Report } from '../api'
 import { t } from '../i18n'
 
 type LocationState = {
@@ -63,6 +64,7 @@ export function ReportScreen() {
   )
   const [category, setCategory] = useState<string | null>(null)
   const [severity, setSeverity] = useState<'low' | 'mid' | 'high'>('mid')
+  const [helperAnswers, setHelperAnswers] = useState<CaseAnswer[] | undefined>()
   const [photo, setPhoto] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -134,6 +136,7 @@ export function ReportScreen() {
         lat: location.lat,
         lng: location.lng,
         photo,
+        helperAnswers,
       })
       try { localStorage.removeItem('lazem.cache.photo') } catch { /* مش مشكلة */ }
       setCreated(report)
@@ -165,8 +168,9 @@ export function ReportScreen() {
           <div className="success">
             <span className="success__badge"><Icon name="check" size={38} strokeWidth={3} /></span>
             <h2>{t('بلاغك وصل للجهة المسؤولة')}</h2>
-            <p>{sectorInfo?.name} هتستلم البلاغ وتتأكد منه في الموقع.</p>
+            <p>البلاغ ظاهر في طابور {sectorInfo?.name} داخل النسخة التجريبية. مفيش إرسال فعلي لجهة حكومية.</p>
 
+            {created.caseHelper?.verdict === 'official' && <p className="prototype-notice">مساعد الحالة أعفاك من التعامل بنفسك. المكافأة عند الحل ثلاثة أرباع النقاط.</p>}
             <div className="ticket">
               <div className="ticket__row">
                 <span>{t('رقم المتابعة')}</span>
@@ -202,7 +206,7 @@ export function ReportScreen() {
                 className="btn btn--ghost btn--block"
                 onClick={() => {
                   setCreated(null); setStep(1); setSector(null); setCategory(null); setSeverity('mid')
-                  setPhoto(null); setTitle(''); setDescription('')
+                  setPhoto(null); setHelperAnswers(undefined); setTitle(''); setDescription('')
                   setLocation({ status: 'loading', address: '', lat: null, lng: null, accuracy: null })
                 }}
               >{t('بلاغ جديد')}</button>
@@ -219,7 +223,7 @@ export function ReportScreen() {
         title={t('بلاغ جديد')}
         subtitle={t('خطوة {0} من 4', { 0: step })}
         action={<EmergencyButton />}
-        onBack={() => (step === 1 ? navigate(-1) : setStep(step - 1))}
+        onBack={() => { if (step === 1) navigate(-1); else { if (step === 4) setHelperAnswers(undefined); setStep(step - 1) } }}
       />
 
       <div className="steps">
@@ -259,7 +263,7 @@ export function ReportScreen() {
               type="button"
               className="btn btn--primary btn--block"
               disabled={!sector}
-              onClick={() => { setCategory(null); setStep(2) }}
+              onClick={() => { setCategory(null); setHelperAnswers(undefined); setStep(2) }}
             >{t('التالي')}</button>
           </>
         )}
@@ -366,6 +370,7 @@ export function ReportScreen() {
         {step === 4 && (
           <>
             <h2 className="step-title">{t('تفاصيل البلاغ')}</h2>
+            {sector && <CaseHelper key={sector} sector={sector} severity={severity} onResult={setHelperAnswers} />}
 
             {/* خطوة الموقع: خريطة كبيرة + دبوس + بيانات الموقع + أقرب علامة */}
             <section className="loc-step">
@@ -450,6 +455,7 @@ export function ReportScreen() {
                 <textarea
                   placeholder={t('اكتب اللي شوفته: إيه المشكلة، من امتى، وأي تفاصيل تساعد الجهة.')}
                   rows={4}
+                  maxLength={600}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />

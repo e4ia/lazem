@@ -9,6 +9,8 @@ import { SectorMark } from '../components/SectorMark'
 import { SECTORS, STATUS_LABEL } from '../data'
 import { timeAgo, useApp } from '../store'
 import { t } from '../i18n'
+import type { QualityReason } from '../api'
+import qualityReasons from '../shared/quality.json'
 
 const FILTERS = [
   { id: 'review', label: 'جديدة' },
@@ -26,6 +28,8 @@ export function StaffScreen() {
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
+  const [reason, setReason] = useState<QualityReason | ''>('')
+  const [guidance, setGuidance] = useState('')
 
   useEffect(() => {
     loadStaffQueue().catch(() => setError('مش قادر أجيب البلاغات، جرّب تحديث الصفحة.'))
@@ -52,19 +56,21 @@ export function StaffScreen() {
     }
   }
 
-  async function act(action: 'accept' | 'resolve' | 'reject') {
+  async function act(action: 'accept' | 'resolve' | 'reject' | 'mark_quality') {
     if (!current) return
     setBusy(true)
     setError('')
     try {
-      const points = await staffUpdate(current.id, action)
+      const points = await staffUpdate(current.id, action, action === 'mark_quality' ? guidance : undefined, reason || undefined)
       setOpenId(null)
       setToast(
         action === 'resolve'
           ? `تم تأكيد الحل — ${points} نقطة اتحولت لمحفظة ${current.ownerName}`
           : action === 'accept'
             ? 'البلاغ بقى «جاري المعالجة»'
-            : 'البلاغ اترفض ووصل إشعار لصاحبه',
+            : action === 'mark_quality'
+              ? 'علامة الجودة اتسجلت، وصاحب البلاغ هيشوف السبب والخطوات'
+              : 'البلاغ اترفض ووصل إشعار لصاحبه',
       )
       setTimeout(() => setToast(''), 4500)
     } catch (err) {
@@ -153,7 +159,7 @@ export function StaffScreen() {
 
         <div className="report-list">
           {list.map((r) => (
-            <button key={r.id} type="button" className="report-card report-card--queue" onClick={() => setOpenId(r.id)}>
+            <button key={r.id} type="button" className="report-card report-card--queue" onClick={() => { setOpenId(r.id); setReason(''); setGuidance(''); setError('') }}>
               <div className="report-card__head">
                 {sector && (
                   <span className="report-card__icon" style={{ background: sector.tint, color: sector.color }}>
@@ -162,14 +168,16 @@ export function StaffScreen() {
                 )}
                 <span className="report-card__text">
                   <span className="report-card__title">{r.title}</span>
-                  <span className="report-card__meta"><Icon name="clock" size={12} /> {timeAgo(r.createdAt)} · {r.ownerName}</span>
+                  <span className="report-card__meta"><span className="queue-meta__name">{r.ownerName}</span><span className="queue-meta__time"><Icon name="clock" size={12} /> {timeAgo(r.createdAt)}</span></span>
                 </span>
-                {r.cluster && <span className="chip chip--cluster">{t('ضمن {0} بلاغ', { 0: r.cluster.count })}</span>}
+              </div>
+              <div className="queue-meta__tags">
                 <span className={'chip chip--' + r.status}>{STATUS_LABEL[r.status]}</span>
+                {r.cluster && <span className="chip chip--cluster">{t('ضمن {0} بلاغ', { 0: r.cluster.count })}</span>}
+                <bdi dir="ltr" className="queue-meta__code">{r.code}</bdi>
               </div>
               <div className="report-card__foot">
                 <span><Icon name="pin" size={13} /> {r.address}</span>
-                <span>{r.code}</span>
               </div>
             </button>
           ))}
@@ -178,9 +186,9 @@ export function StaffScreen() {
 
       {current && (
         <div className="sheet-backdrop" onClick={() => setOpenId(null)}>
-          <div className="sheet sheet--tall" onClick={(e) => e.stopPropagation()}>
+          <div className="sheet sheet--tall" role="dialog" aria-modal="true" aria-labelledby="staff-report-title" onClick={(e) => e.stopPropagation()}>
             <div className="sheet__head">
-              <h3>{current.title}</h3>
+              <h3 id="staff-report-title">{current.title}</h3>
               <button type="button" className="icon-btn icon-btn--light" onClick={() => setOpenId(null)} aria-label="إغلاق">
                 <Icon name="close" size={18} />
               </button>
@@ -188,6 +196,12 @@ export function StaffScreen() {
             <div className="sheet__body">
               {current.photo && <img className="report-card__photo" src={current.photo} alt="صورة البلاغ" />}
               <p className="report-card__desc">{current.description || 'بدون تفاصيل إضافية'}</p>
+              {error && <p role="alert" className="form-error">{error}</p>}
+              {current.caseHelper && <div className="quality-progress">
+                <strong>مساعد الحالة: {current.caseHelper.verdict === 'official' ? 'معفي، الحالة محتاجة جهة رسمية' : 'أظهر خطوات للتعامل بنفسه'}</strong>
+                {current.caseHelper.answers.filter((a) => a.id === 'other').map((a) => <p key={a.id}>{a.text}</p>)}
+              </div>}
+              {current.quality && <div className="quality-progress"><strong>{current.quality.title}: {current.quality.label}</strong><p>{current.quality.guidance}</p></div>}
 
               <div className="kv">
                 <div className="kv__row"><span>رقم البلاغ</span><strong>{current.code}</strong></div>
@@ -228,9 +242,25 @@ export function StaffScreen() {
                 </button>
               )}
 
-              <a href={`tel:${current.ownerPhone}`} className="btn btn--soft btn--block">
+              {current.status !== 'resolved' && current.status !== 'rejected' && <section className="quality-guidance">
+                <h2>علامة جودة البلاغ</h2>
+                <label className="field"><span className="field__label">سبب العلامة</span>
+                  <div className="field__box"><select value={reason} onChange={(event) => setReason(event.target.value as QualityReason)}>
+                    <option value="">اختار السبب</option>
+                    {(Object.entries(qualityReasons) as [QualityReason, { label: string }][]).map(([id, entry]) => (
+                      <option key={id} value={id} disabled={id === 'self_service' && current.caseHelper?.verdict === 'official'}>{entry.label}</option>
+                    ))}
+                  </select></div>
+                </label>
+                <label className="field"><span className="field__label">كان المفروض يعمل إيه في الحالة دي؟</span>
+                  <div className="field__box field__box--area"><textarea rows={3} maxLength={500} value={guidance} onChange={(event) => setGuidance(event.target.value)} /></div>
+                </label>
+                <button type="button" className="btn btn--primary btn--block" disabled={busy || !reason || guidance.trim().length < 10} onClick={() => act('mark_quality')}>سجّل علامة الجودة</button>
+              </section>}
+
+              {current.ownerPhone && <a href={`tel:${current.ownerPhone}`} className="btn btn--soft btn--block">
                 <Icon name="phone" size={17} /> اتصل بصاحب البلاغ
-              </a>
+              </a>}
             </div>
           </div>
         </div>

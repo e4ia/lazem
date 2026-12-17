@@ -1,0 +1,13 @@
+{
+  "30008190102345": { "id": "u_citizen", "governorate": "الجيزة", "gender": "ذكر" },
+  "29505011234567": { "id": "u_staff_local", "governorate": "الجيزة", "gender": "أنثى" },
+  "29811231234561": { "id": "u_staff_health", "governorate": "القاهرة", "gender": "ذكر" },
+  "30203021234563": { "id": "u_sara", "governorate": "القاهرة", "gender": "أنثى" },
+  "29703151234569": { "id": "u_police", "governorate": "الجيزة", "gender": "ذكر" },
+  "29309201234571": { "id": "u_teacher", "governorate": "الجيزة", "gender": "أنثى" },
+  "30811251234577": { "id": "u_student", "governorate": "الجيزة", "gender": "ذكر" },
+  "29605151234569": { "id": "u_dev", "governorate": "القاهرة", "gender": "ذكر" },
+  "29508201234566": { "id": "u_support", "governorate": "القاهرة", "gender": "أنثى" },
+  "28811030145677": { "id": "u_committee", "governorate": "القاهرة", "gender": "ذكر" },
+  "29901011234583": { "id": "u_tourist", "governorate": "القاهرة", "gender": "أنثى" }
+}

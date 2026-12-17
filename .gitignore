@@ -1,4 +1,10 @@
 node_modules
 dist
-server/data/db.json
+server/data/
 *.tsbuildinfo
+
+.env
+.env.*
+!.env.example
+
+batch-ui-shots/

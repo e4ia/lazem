@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { BottomNav } from '../components/BottomNav'
 import { Icon } from '../components/Icon'
 import { EARN_RULES, REDEEM_OPTIONS } from '../data'
+import economy from '../shared/economy.json'
 import { useNavigate } from 'react-router-dom'
 import { formatNum, timeAgo, useApp } from '../store'
 import { t } from '../i18n'
@@ -17,7 +18,10 @@ export function WalletScreen() {
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
 
-  const cashValue = Math.floor(points / 30) // 30 نقطة = 1 جنيه
+  const cashRate = REDEEM_OPTIONS.find((option) => option.id === 'cash')!.rate
+  const cashValue = Math.floor(points / cashRate)
+  const milestone = economy.goldMilestone
+  const progress = points % milestone
 
   function openRedeem(option: typeof REDEEM_OPTIONS[number]) {
     setSelected(option)
@@ -77,9 +81,9 @@ export function WalletScreen() {
           <div className="balance__cash">≈ {formatNum(cashValue)} جنيه كاش</div>
 
           <div className="balance__progress">
-            <div className="balance__bar"><span style={{ width: `${Math.min(100, (points % 1000) / 10)}%` }} /></div>
+            <div className="balance__bar"><span style={{ width: `${progress / milestone * 100}%` }} /></div>
             <span className="balance__next">
-              فاضل {formatNum(1000 - (points % 1000))} نقطة للمستوى الدهبي
+              فاضل {formatNum(milestone - progress)} نقطة للمستوى الدهبي
             </span>
           </div>
         </section>
@@ -101,11 +105,13 @@ export function WalletScreen() {
           </div>
         </section>
 
+        <p className="footnote">بلاغات الإعفاء بمساعد الحالة تكسب ثلاثة أرباع نقاط درجة البلاغ بعد الحل.</p>
+
         {/* الاستبدال */}
         <section className="section">
           <div className="section__head">
             <h2>{t('استبدل نقاطك')}</h2>
-            <span className="section__hint">{t('30 نقطة = 1 جنيه')}</span>
+            <span className="section__hint">{t('{0} نقطة = 1 جنيه', { 0: formatNum(cashRate) })}</span>
           </div>
           <div className="redeem-grid">
             {REDEEM_OPTIONS.map((option) => (
@@ -197,7 +203,7 @@ export function WalletScreen() {
                 type="button"
                 className="btn btn--primary btn--block"
                 onClick={confirm}
-                disabled={busy || amount < selected.min || amount > points}
+                disabled={busy || amount < selected.min || amount > points || amount % selected.rate !== 0}
               >
                 {busy ? <Icon name="loader" size={18} className="spin" /> : t('تأكيد الاستبدال')}
               </button>

@@ -4,7 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import {
   api, getToken, setToken,
-  type Bootstrap, type DemoRole, type Notification, type Report, type ReportCluster, type Tx, type User,
+  type Bootstrap, type DemoRole, type Notification, type Report, type ReportCluster, type Tx, type User, type QualityReason, type CaseAnswer, type ReportRestriction, type TouristSignupInput,
 } from './api'
 import { isLang, locale, setLangGlobal, t, type Lang } from './i18n'
 
@@ -19,18 +19,21 @@ type AppState = {
   booting: boolean
   staffReports: Report[]
   staffClusters: ReportCluster[]
-  signIn: (nationalId: string, password: string, code?: string) => Promise<void>
+  signIn: (nationalId: string, password: string, code?: string, countryCode?: string) => Promise<User>
+  signUpTourist: (input: TouristSignupInput) => Promise<User>
+  restriction: ReportRestriction | null
+  dismissRestriction: () => void
   signUp: (input: SignupInput) => Promise<void>
   demoLogin: (role: DemoRole) => Promise<void>
   signOut: () => Promise<void>
   refresh: () => Promise<void>
   submitReport: (input: {
     sector: string; category: string; severity: string; title: string; description: string
-    address: string; lat: number | null; lng: number | null; photo: string | null
+    address: string; lat: number | null; lng: number | null; photo: string | null; helperAnswers?: CaseAnswer[]
   }) => Promise<Report>
   redeem: (optionId: string, points: number) => Promise<string>
   loadStaffQueue: () => Promise<void>
-  staffUpdate: (id: string, action: 'accept' | 'resolve' | 'reject', note?: string) => Promise<number>
+  staffUpdate: (id: string, action: 'accept' | 'resolve' | 'reject' | 'mark_quality', note?: string, reason?: QualityReason) => Promise<number>
   resolveCluster: (ids: string[]) => Promise<{ resolved: number; awarded: number }>
   markAllRead: () => Promise<void>
   readNotification: (id: string) => Promise<void>
@@ -47,6 +50,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [staffReports, setStaffReports] = useState<Report[]>([])
   const [staffClusters, setStaffClusters] = useState<ReportCluster[]>([])
   const [booting, setBooting] = useState(true)
+  const [restriction, setRestriction] = useState<ReportRestriction | null>(null)
 
   const applyBootstrap = (data: Bootstrap) => {
     // لغة الحساب على السيرفر هي الأصل — بنطبّقها على الواجهة أول ما نعرفها
@@ -58,9 +62,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   const refresh = useCallback(async () => {
+    const currentToken = getToken()
     const data = await api.bootstrap()
-    applyBootstrap(data)
+    if (currentToken && currentToken === getToken()) applyBootstrap(data)
   }, [])
+
+  useEffect(() => {
+    const block = (event: Event) => {
+      setRestriction((event as CustomEvent<ReportRestriction>).detail)
+      setToken(null)
+      setUser(null)
+      setReports([])
+      setTransactions([])
+      setNotifications([])
+      setStaffReports([])
+      setStaffClusters([])
+    }
+    window.addEventListener('lazem:report-restriction', block)
+    return () => window.removeEventListener('lazem:report-restriction', block)
+  }, [])
+
+  useEffect(() => {
+    if (!user?.id) return
+    const check = () => { if (getToken()) void refresh().catch(() => {}) }
+    const timer = window.setInterval(check, 60_000)
+    window.addEventListener('focus', check)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', check) }
+  }, [user?.id, refresh])
 
   // أول ما التطبيق يفتح: لو فيه token محفوظ بنجيب بيانات المستخدم
   useEffect(() => {
@@ -74,10 +102,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .finally(() => setBooting(false))
   }, [])
 
-  async function signIn(nationalId: string, password: string, code?: string) {
-    const { token } = await api.login({ nationalId, password, code })
+  async function signIn(nationalId: string, password: string, code?: string, countryCode?: string) {
+    const { token, user } = await api.login({ nationalId, password, code, countryCode })
     setToken(token)
     await refresh()
+    return user
+  }
+
+  async function signUpTourist(input: TouristSignupInput) {
+    const { token, user } = await api.touristSignup(input)
+    setToken(token)
+    await refresh()
+    return user
   }
 
   async function signUp(input: SignupInput) {
@@ -129,9 +165,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return res
   }
 
-  async function staffUpdate(id: string, action: 'accept' | 'resolve' | 'reject', note?: string) {
-    const res = await api.updateReport(id, { action, note })
-    setStaffReports((prev) => prev.map((r) => (r.id === id ? res.report : r)))
+  async function staffUpdate(id: string, action: 'accept' | 'resolve' | 'reject' | 'mark_quality', note?: string, reason?: QualityReason) {
+    const res = await api.updateReport(id, { action, note, reason })
+    await loadStaffQueue()
     return res.pointsAwarded
   }
 
@@ -165,6 +201,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         staffReports,
         staffClusters,
         signIn,
+        signUpTourist,
+        restriction,
+        dismissRestriction: () => setRestriction(null),
         signUp,
         demoLogin,
         signOut,

@@ -12,7 +12,9 @@ import { api, type Ticket } from '../api'
 import { formatNum, timeAgo, useApp } from '../store'
 import { t } from '../i18n'
 
-const COST = 3
+import economy from '../shared/economy.json'
+
+const COST = economy.supportMessage
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   open: { label: 'مستنية رد', cls: 'review' },
@@ -91,7 +93,7 @@ export function SupportScreen() {
         {toast && <p className="alert alert--ok"><Icon name="check-circle" size={16} /> {toast}</p>}
 
         <section className="section">
-          <div className="section__head"><h2>{t('تذكرة جديدة')}</h2><span className="section__hint">{t('3 نقاط للرسالة')}</span></div>
+          <div className="section__head"><h2>{t('تذكرة جديدة')}</h2><span className="section__hint">{t('{0} نقاط للرسالة', { 0: formatNum(COST) })}</span></div>
 
           <label className="field">
             <span className="field__label">{t('الموضوع')}</span>

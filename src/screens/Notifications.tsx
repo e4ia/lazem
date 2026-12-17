@@ -171,7 +171,7 @@ export function NotificationsScreen() {
                   key={n.id}
                   type="button"
                   className={'notif-row notif-row--' + priorityOf(n.category) + (n.read ? '' : ' is-unread')}
-                  onClick={() => { if (!n.read) void readNotification(n.id) }}
+                  onClick={() => { if (!n.read) void readNotification(n.id); if (n.reportId) navigate(`/reports/quality/${n.reportId}`) }}
                 >
                   <span className={'notif-row__icon notif-row__icon--' + (n.category ?? 'general')}>
                     <Icon name={ICON[n.category ?? 'general'] ?? 'bell'} size={18} />
