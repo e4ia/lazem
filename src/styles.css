@@ -2529,3 +2529,55 @@ p, li { text-wrap: pretty; }
   .auth--tourist .field__hint { margin-top: 4px; }
   .auth--tourist .auth__terms { margin-block-start: 0; }
 }
+
+/* Government agency directory, hotline cards and fixed report recipient */
+.agency-screen { display: grid; gap: 18px; align-content: start; }
+.agency-directory-intro { display: grid; gap: 11px; }
+.agency-directory-intro > p { color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+.agency-directory-intro .chips-row { margin: 0; flex-wrap: wrap; }
+.agency-search { background: var(--card); border: 1px solid var(--line); }
+.agency-search:focus-within { outline: 2px solid var(--brand-700); outline-offset: 2px; }
+.agency-search input { width: 100%; min-width: 0; padding-block: 11px; }
+.agency-group { display: grid; gap: 8px; min-width: 0; }
+.agency-group h2 { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--heading); margin-block-end: 2px; font-size: 16px; }
+.agency-group h2 > span { display: flex; align-items: center; gap: 7px; }
+.agency-group h2 svg { color: var(--brand-700); }
+.agency-group h2 bdi { font-size: 12px; padding: 1px 9px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); }
+.agency-line { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--ink-2); overflow-wrap: anywhere; }
+.agency-line p { font-size: 12px; line-height: 1.65; }
+.agency-line__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.agency-line__title { min-width: 0; }
+.agency-line h3 { color: var(--heading); font-size: 14px; line-height: 1.55; }
+.agency-text-link, .agency-source { display: inline; color: var(--brand-700); font-size: 12px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.agency-text-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.agency-text-link svg, .agency-source svg { flex-shrink: 0; }
+.agency-line__foot { display: flex; align-items: center; flex-wrap: wrap; column-gap: 9px; }
+.agency-line__foot a { display: inline-flex; min-height: 28px; align-items: center; gap: 4px; }
+.agency-number { font-weight: 800; color: var(--ink); font-size: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agency-call { display: flex; flex-shrink: 0; align-items: center; gap: 5px; min-height: 44px; padding-inline: 9px; border-radius: var(--r-sm); background: var(--surface-2); color: var(--brand-700); }
+.agency-call:is(:hover, :focus-visible) .agency-number { text-decoration: underline; text-underline-offset: 3px; }
+.agency-tag { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 11px; background: var(--surface); color: var(--ink-2); }
+.agency-tag--review { background: var(--surface-2); color: var(--ink); font-weight: 800; }
+.agency-line p.agency-line__note { padding-block-start: 6px; border-block-start: 1px solid var(--line-soft); font-size: 11.5px; }
+.agency-hero { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 11px; padding: 17px; border-radius: var(--r-lg); background: var(--navy-500); color: #fff; }
+.agency-hero__icon { width: 43px; height: 43px; display: grid; place-items: center; border-radius: var(--r-sm); background: rgba(255, 255, 255, .14); }
+.agency-hero__eyebrow { color: #d8f2ed; font-size: 11.5px; }
+.agency-hero h2 { font-size: 21px; line-height: 1.35; overflow-wrap: anywhere; }
+.agency-hero p { grid-column: 1 / -1; color: #f4f8fa; margin: 0; font-size: 13px; line-height: 1.6; }
+.agency-report-action { display: grid; gap: 7px; }
+.agency-report-action .prototype-notice { margin: 0; }
+.agency-urgent, .agency-muted { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 1.6; color: var(--ink-2); }
+.agency-urgent svg { flex-shrink: 0; color: var(--danger); margin-block-start: 2px; }
+.agency-related { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-height: 44px; padding: 7px 12px; font-weight: 700; font-size: 13px; color: var(--brand-700); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.agency-related svg { flex-shrink: 0; }
+.agency-prefill { display: flex; gap: 10px; align-items: center; background: var(--card); color: var(--brand-700); border: 1px solid var(--line); padding: 11px 12px; border-radius: var(--r-lg); margin-block-end: 16px; }
+.agency-prefill > div { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.agency-prefill > svg { flex-shrink: 0; }
+.agency-prefill span, .agency-prefill small { font-size: 11.5px; color: var(--ink-2); }
+.agency-prefill strong { color: var(--heading); font-size: 15px; overflow-wrap: anywhere; }
+.agency-prefill .agency-prefill__icon { flex-shrink: 0; width: 39px; height: 39px; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--surface-2); color: var(--brand-700); }
+.report-agency-name, .agency-timeline-name { display: block; font-size: 11.5px; color: var(--brand-700); line-height: 1.5; overflow-wrap: anywhere; }
+.auth-agencies { margin-block-start: 9px; }
+.auth-agencies summary { cursor: pointer; color: var(--brand-700); font-weight: 700; font-size: 13px; padding-block: 4px; }
+.auth-agencies .field { margin: 7px 0; }
+.auth-agencies select { max-width: 100%; }

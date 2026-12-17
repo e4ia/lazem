@@ -9,6 +9,7 @@ import { DeviceNotifier } from './components/DeviceNotifier'
 import { NotificationsScreen } from './screens/Notifications'
 import { SearchScreen } from './screens/SearchScreen'
 import { MinistriesScreen } from './screens/Ministries'
+import { AgenciesDirectory, AgencyDashboard } from './screens/Agencies'
 import { LegalScreen } from './screens/Legal'
 import { useApp } from './store'
 import { Splash } from './screens/Splash'
@@ -91,6 +92,8 @@ export default function App() {
         <Route path="/updates" element={<RequireUser><UpdatesScreen /></RequireUser>} />
         <Route path="/notifications" element={<RequireUser><NotificationsScreen /></RequireUser>} />
         <Route path="/search" element={<RequireUser><SearchScreen /></RequireUser>} />
+        <Route path="/agencies" element={<RequireUser><AgenciesDirectory /></RequireUser>} />
+        <Route path="/agencies/:agencyId" element={<RequireUser><AgencyDashboard /></RequireUser>} />
         <Route path="/ministries" element={<RequireUser><MinistriesScreen /></RequireUser>} />
         <Route path="/privacy" element={<RequireUser><LegalScreen kind="privacy" /></RequireUser>} />
         <Route path="/terms" element={<RequireUser><LegalScreen kind="terms" /></RequireUser>} />

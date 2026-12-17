@@ -2,6 +2,7 @@
 // مستخدمة في الرئيسية كشبكة، وفي مسار البلاغ كزرار «طوارئ» بيفتح شيت.
 
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Icon } from './Icon'
 import { EMERGENCY } from '../data'
 import { t } from '../i18n'
@@ -11,7 +12,7 @@ export function EmergencyGrid() {
   return (
     <div className="em-grid">
       {EMERGENCY.map((e) => (
-        <a key={e.number} href={`tel:${e.number}`} className="em-card">
+        <a key={e.serviceId} href={`tel:${e.number}`} className="em-card">
           <span className="em-card__icon"><Icon name={e.icon} size={21} /></span>
           <span className="em-card__text">
             <span className="em-card__name">{t(e.name)}</span>
@@ -45,7 +46,7 @@ export function EmergencyButton() {
             </div>
             <div className="sheet__body">
               {EMERGENCY.map((e) => (
-                <a key={e.number} href={`tel:${e.number}`} className="em-row">
+                <a key={e.serviceId} href={`tel:${e.number}`} className="em-row">
                   <span className="em-card__icon"><Icon name={e.icon} size={20} /></span>
                   <span className="em-card__text">
                     <span className="em-card__name">{t(e.name)}</span>
@@ -54,6 +55,7 @@ export function EmergencyButton() {
                   <span className="em-row__call"><Icon name="phone" size={16} /> {t('اتصال')}</span>
                 </a>
               ))}
+              <Link className="btn btn--soft btn--block" onClick={() => setOpen(false)} to="/agencies">{t('دليل الجهات')}</Link>
               <p className="sheet__note">{t('الضغط على أي رقم بيبدأ المكالمة على طول.')}</p>
             </div>
           </div>

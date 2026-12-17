@@ -56,8 +56,8 @@ export const api = {
   login: (body: { nationalId: string; password: string; code?: string; countryCode?: string }) =>
     request<{ token: string; user: User }>('/auth/login', { method: 'POST', body }),
 
-  demo: (role: DemoRole) =>
-    request<{ token: string; user: User }>('/auth/demo', { method: 'POST', body: { role } }),
+  demo: (role: DemoRole, agencyId?: string) =>
+    request<{ token: string; user: User }>('/auth/demo', { method: 'POST', body: { role, agencyId } }),
 
   logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
 
@@ -65,6 +65,7 @@ export const api = {
 
   createReport: (body: {
     sector: string
+    agencyId?: string
     category: string
     severity: string
     title: string
@@ -233,6 +234,7 @@ export type User = {
   email: string
   role: 'citizen' | 'staff' | 'police' | 'teacher' | 'student' | 'tourist' | 'dev' | 'support' | 'committee'
   sector: string | null
+  agencyId?: string | null
   governorate: string | null
   points: number
   avatar?: string | null
@@ -294,6 +296,7 @@ export type Report = {
   code: string
   userId: string
   sector: string
+  agencyId?: string
   title: string
   description: string
   address: string

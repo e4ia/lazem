@@ -8,6 +8,7 @@ import { SECTORS, STATUS_LABEL } from '../data'
 import { formatDate, useApp } from '../store'
 import { t } from '../i18n'
 import { WarningProgress } from './ReportQuality'
+import { getAgency } from '../agencies'
 
 const FILTERS = [
   { id: 'all', label: t('الكل') },
@@ -57,6 +58,7 @@ export function ReportsScreen() {
         <div className="report-list">
           {list.map((r) => {
             const sector = SECTORS.find((s) => s.id === r.sector)
+            const agencyName = getAgency(r.agencyId)?.name
             const expanded = open === r.id
             return (
               <article key={r.id} className="report-card">
@@ -68,6 +70,7 @@ export function ReportsScreen() {
                 )}
                   <span className="report-card__text">
                     <span className="report-card__title">{r.title}</span>
+                    {agencyName && <span className="report-agency-name">{agencyName}</span>}
                     <span className="report-card__meta">
                       <Icon name="clock" size={12} /> {formatDate(r.createdAt)} · {r.code}
                     </span>

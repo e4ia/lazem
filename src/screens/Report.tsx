@@ -14,6 +14,8 @@ import { useApp } from '../store'
 import { fileToDataUrl } from '../image'
 import type { CaseAnswer, Report } from '../api'
 import { t } from '../i18n'
+import { getAgency, sectorLabel, type Agency, type AgencySector } from '../agencies'
+import { useAgencyReporting } from './Agencies'
 
 type LocationState = {
   status: 'loading' | 'ready'
@@ -54,14 +56,31 @@ function formatDistance(km: number) {
 }
 
 export function ReportScreen() {
-  const navigate = useNavigate()
   const [params] = useSearchParams()
-  const { submitReport } = useApp()
+  const agencyId = params.get('agency')
+  const sectorParam = params.get('sector')
+  const initialSector = SECTORS.find((item) => item.id === sectorParam)?.id ?? null
+  if (agencyId !== null) return <AgencyReport key={agencyId} id={agencyId} />
+  return <ReportForm key={initialSector ?? 'sector'} initialSector={initialSector} />
+}
 
-  const [step, setStep] = useState(1)
-  const [sector, setSector] = useState<SectorId | null>(
-    (params.get('sector') as SectorId) || null,
-  )
+function AgencyReport({ id }: { id: string }) {
+  const navigate = useNavigate()
+  const agency = getAgency(id)
+  const reporting = useAgencyReporting()
+  if (agency && reporting) return <ReportForm agency={agency} initialSector={agency.sector} />
+  return <div className="screen">
+    <ScreenHeader title={t('بلاغ جديد')} onBack={() => navigate(agency ? `/agencies/${id}` : '/agencies')} />
+    <main className="screen__body"><p role="status">{t(!agency ? 'الجهة مش موجودة في الدليل.' : reporting === null ? 'جاري التحميل' : 'البلاغات للجهات متاحة في النسخة التجريبية فقط.')}</p></main>
+  </div>
+}
+
+function ReportForm({ agency, initialSector }: { agency?: Agency; initialSector: AgencySector | null }) {
+  const navigate = useNavigate()
+  const { submitReport } = useApp()
+  const firstStep = agency ? 2 : 1
+  const [step, setStep] = useState(firstStep)
+  const [sector, setSector] = useState(initialSector)
   const [category, setCategory] = useState<string | null>(null)
   const [severity, setSeverity] = useState<'low' | 'mid' | 'high'>('mid')
   const [helperAnswers, setHelperAnswers] = useState<CaseAnswer[] | undefined>()
@@ -128,6 +147,7 @@ export function ReportScreen() {
     try {
       const report = await submitReport({
         sector,
+        ...(agency ? { agencyId: agency.id } : {}),
         category: category ?? '',
         severity,
         title: title.trim(),
@@ -156,11 +176,17 @@ export function ReportScreen() {
     return sorted[0] ?? null
   })()
 
-  const sectorName = SECTORS.find((x) => x.id === sector)?.name ?? ''
+  const sectorName = sector ? sectorLabel(sector) : ''
+  const subcategories = agency ? [
+    ...[...new Map(agency.numbers.map((line) => [line.service_id, line.service_ar])).entries()]
+      .map(([id, name]) => ({ id, name, icon: 'file' })),
+    { id: 'other', name: 'مشكلة تانية تخص الجهة', icon: 'file' },
+  ] : sector && sector !== 'agency' ? SUBCATEGORIES[sector] : []
 
   // ---------- شاشة النجاح ----------
   if (created) {
-    const sectorInfo = SECTORS.find((s) => s.id === created.sector)
+    const receivingAgency = getAgency(created.agencyId)
+    const receivingSector = receivingAgency ? sectorLabel(receivingAgency.sector) : SECTORS.find((s) => s.id === created.sector)?.name ?? ''
     return (
       <div className="screen">
         <ScreenHeader title={t('تم إرسال البلاغ')} onBack={() => navigate('/home')} />
@@ -168,7 +194,7 @@ export function ReportScreen() {
           <div className="success">
             <span className="success__badge"><Icon name="check" size={38} strokeWidth={3} /></span>
             <h2>{t('بلاغك وصل للجهة المسؤولة')}</h2>
-            <p>البلاغ ظاهر في طابور {sectorInfo?.name} داخل النسخة التجريبية. مفيش إرسال فعلي لجهة حكومية.</p>
+            <p>{t('البلاغ ظاهر في طابور {0} داخل النسخة التجريبية. مفيش إرسال فعلي لجهة حكومية.', { 0: receivingAgency?.name ?? receivingSector })}</p>
 
             {created.caseHelper?.verdict === 'official' && <p className="prototype-notice">مساعد الحالة أعفاك من التعامل بنفسك. المكافأة عند الحل ثلاثة أرباع النقاط.</p>}
             <div className="ticket">
@@ -176,9 +202,10 @@ export function ReportScreen() {
                 <span>{t('رقم المتابعة')}</span>
                 <strong>{created.code}</strong>
               </div>
+              {receivingAgency && <div className="ticket__row"><span>{t('الجهة')}</span><strong>{receivingAgency.name}</strong></div>}
               <div className="ticket__row">
                 <span>{t('القطاع')}</span>
-                <strong>{sectorInfo?.name}</strong>
+                <strong>{t(receivingSector)}</strong>
               </div>
               <div className="ticket__row">
                 <span>{t('المكان')}</span>
@@ -194,7 +221,7 @@ export function ReportScreen() {
               {STATUS_STEPS.map((label, i) => (
                 <div key={label} className={'timeline__step' + (i === 0 ? ' is-done' : '')}>
                   <span className="timeline__dot">{i === 0 ? <Icon name="check" size={12} /> : i + 1}</span>
-                  <span>{label}</span>
+                  <span>{label}{i === 0 && receivingAgency && <small className="agency-timeline-name">{receivingAgency.name}</small>}</span>
                 </div>
               ))}
             </div>
@@ -205,7 +232,7 @@ export function ReportScreen() {
                 type="button"
                 className="btn btn--ghost btn--block"
                 onClick={() => {
-                  setCreated(null); setStep(1); setSector(null); setCategory(null); setSeverity('mid')
+                  setCreated(null); setStep(firstStep); setSector(agency?.sector ?? null); setCategory(null); setSeverity('mid')
                   setPhoto(null); setHelperAnswers(undefined); setTitle(''); setDescription('')
                   setLocation({ status: 'loading', address: '', lat: null, lng: null, accuracy: null })
                 }}
@@ -221,14 +248,14 @@ export function ReportScreen() {
     <div className="screen">
       <ScreenHeader
         title={t('بلاغ جديد')}
-        subtitle={t('خطوة {0} من 4', { 0: step })}
+        subtitle={t('خطوة {0} من {1}', { 0: step - firstStep + 1, 1: 5 - firstStep })}
         action={<EmergencyButton />}
-        onBack={() => { if (step === 1) navigate(-1); else { if (step === 4) setHelperAnswers(undefined); setStep(step - 1) } }}
+        onBack={() => { if (step === firstStep) { if (agency) navigate(`/agencies/${agency.id}`); else navigate(-1) } else { if (step === 4) setHelperAnswers(undefined); setStep(step - 1) } }}
       />
 
       <div className="steps">
-        {[t('القطاع'), t('التصنيف'), t('الصورة'), t('التفاصيل')].map((label, i) => (
-          <div key={label} className={'steps__item' + (step > i ? ' is-done' : '') + (step === i + 1 ? ' is-active' : '')}>
+        {[t('القطاع'), t('التصنيف'), t('الصورة'), t('التفاصيل')].slice(firstStep - 1).map((label, i) => (
+          <div key={label} className={'steps__item' + (step > i + firstStep ? ' is-done' : '') + (step === i + firstStep ? ' is-active' : '')}>
             <span className="steps__bar" />
             <span className="steps__label">{label}</span>
           </div>
@@ -237,6 +264,7 @@ export function ReportScreen() {
 
       <div className="screen__body">
         {error && <p className="form-error">{error}</p>}
+        {agency && <div className="agency-prefill"><span className="agency-prefill__icon"><Icon name="landmark" size={22} /></span><div><span>{t('الجهة المستلمة')}</span><strong>{agency.name}</strong><small>{t('القطاع داخل التطبيق')}: {t(sectorName)}</small></div><Icon name="lock" size={17} /></div>}
 
         {/* خطوة 1: اختيار القطاع */}
         {step === 1 && (
@@ -272,10 +300,10 @@ export function ReportScreen() {
         {step === 2 && (
           <>
             <h2 className="step-title">{t('المشكلة إيه بالتحديد؟')}</h2>
-            <p className="step-sub">{sectorName} — اختار الأقرب لمشكلتك.</p>
+            <p className="step-sub">{agency ? t('اختار الأقرب لمشكلتك.') : t('{0}، اختار الأقرب لمشكلتك.', { 0: t(sectorName) })}</p>
 
             <div className="subcat-grid">
-              {(sector ? SUBCATEGORIES[sector] : []).map((c) => (
+              {subcategories.map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -370,7 +398,7 @@ export function ReportScreen() {
         {step === 4 && (
           <>
             <h2 className="step-title">{t('تفاصيل البلاغ')}</h2>
-            {sector && <CaseHelper key={sector} sector={sector} severity={severity} onResult={setHelperAnswers} />}
+            {sector && <CaseHelper key={sector} sector={agency ? 'agency' : sector} severity={severity} onResult={setHelperAnswers} />}
 
             {/* خطوة الموقع: خريطة كبيرة + دبوس + بيانات الموقع + أقرب علامة */}
             <section className="loc-step">
@@ -433,7 +461,7 @@ export function ReportScreen() {
               <span className="field__label">{t('عنوان البلاغ')}</span>
               <div className="field__box">
                 <input
-                  placeholder={t('مثال: صندوق قمامة مكسور')}
+                  placeholder={t(agency ? 'اكتب عنوان واضح للمشكلة' : 'مثال: صندوق قمامة مكسور')}
                   value={title}
                   maxLength={70}
                   onChange={(e) => setTitle(e.target.value)}
@@ -441,13 +469,13 @@ export function ReportScreen() {
               </div>
             </label>
 
-            <div className="chips-row">
+            {!agency && sector !== 'agency' && <div className="chips-row">
               {TITLE_SUGGESTIONS[sector ?? 'local'].map((s) => (
                 <button key={s} type="button" className="chip chip--pick" onClick={() => setTitle(s)}>
                   <Icon name="sparkles" size={12} /> {s}
                 </button>
               ))}
-            </div>
+            </div>}
 
             <label className="field">
               <span className="field__label">{t('تفاصيل إضافية')}</span>

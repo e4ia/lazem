@@ -13,12 +13,7 @@ export const SECTORS = [
   { id: 'education', name: 'التعليم', desc: 'مدارس وحضور وامتحانات', icon: 'school', color: '#C4633F' },
 ]
 
-export const EMERGENCY = [
-  { name: 'الإسعاف', number: '123', icon: 'ambulance' },
-  { name: 'النجدة', number: '122', icon: 'police' },
-  { name: 'المطافئ', number: '180', icon: 'fire' },
-  { name: 'الطرق السريعة', number: '136', icon: 'road' },
-]
+export { emergencyContacts as EMERGENCY } from './agencies.js'
 
 export const REDEEM_OPTIONS = ECONOMY.redeem
 export const REPORT_POINTS = ECONOMY.report

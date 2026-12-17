@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { Icon } from './Icon'
 import type { CaseAnswer } from '../api'
-import type { SectorId } from '../data'
+import type { AgencySector } from '../agencies'
 import rules from '../shared/case-rules.json'
 import economy from '../shared/economy.json'
 import { formatNum } from '../store'
 
 export function CaseHelper({ sector, severity, onResult }: {
-  sector: SectorId; severity: 'low' | 'mid' | 'high'; onResult: (answers: CaseAnswer[] | undefined) => void
+  sector: AgencySector; severity: 'low' | 'mid' | 'high'; onResult: (answers: CaseAnswer[] | undefined) => void
 }) {
   const [open, setOpen] = useState(false)
   const [answers, setAnswers] = useState<CaseAnswer[]>([])

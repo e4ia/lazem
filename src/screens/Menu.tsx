@@ -108,6 +108,11 @@ export function MenuScreen() {
               </span>
               <Icon name="chevron-left" size={18} />
             </button>
+            <button type="button" className="row" onClick={() => navigate('/agencies')}>
+              <span className="row__icon"><Icon name="phone" size={19} /></span>
+              <span className="row__text"><span className="row__title">{t('دليل الجهات')}</span><span className="row__meta">{t('أرقام الجهات والخدمات في مصر')}</span></span>
+              <Icon name="chevron-left" size={18} />
+            </button>
             <button type="button" className="row" onClick={() => navigate('/ministries')}>
               <span className="row__icon"><Icon name="globe" size={19} /></span>
               <span className="row__text">
@@ -190,7 +195,7 @@ export function MenuScreen() {
           <div className="section__head"><h2>{t('أرقام الطوارئ')}</h2></div>
           <div className="list">
             {EMERGENCY.map((e) => (
-              <a key={e.number} href={`tel:${e.number}`} className="row">
+              <a key={e.serviceId} href={`tel:${e.number}`} className="row">
                 <span className="row__icon"><Icon name={e.icon} size={19} /></span>
                 <span className="row__text">
                   <span className="row__title">{t(e.name)}</span>

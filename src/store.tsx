@@ -24,11 +24,11 @@ type AppState = {
   restriction: ReportRestriction | null
   dismissRestriction: () => void
   signUp: (input: SignupInput) => Promise<void>
-  demoLogin: (role: DemoRole) => Promise<void>
+  demoLogin: (role: DemoRole, agencyId?: string) => Promise<void>
   signOut: () => Promise<void>
   refresh: () => Promise<void>
   submitReport: (input: {
-    sector: string; category: string; severity: string; title: string; description: string
+    sector: string; agencyId?: string; category: string; severity: string; title: string; description: string
     address: string; lat: number | null; lng: number | null; photo: string | null; helperAnswers?: CaseAnswer[]
   }) => Promise<Report>
   redeem: (optionId: string, points: number) => Promise<string>
@@ -122,8 +122,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await refresh()
   }
 
-  async function demoLogin(role: DemoRole) {
-    const { token } = await api.demo(role)
+  async function demoLogin(role: DemoRole, agencyId?: string) {
+    const { token } = await api.demo(role, agencyId)
+    setStaffReports([])
+    setStaffClusters([])
     setToken(token)
     await refresh()
   }

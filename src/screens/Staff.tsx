@@ -11,6 +11,7 @@ import { timeAgo, useApp } from '../store'
 import { t } from '../i18n'
 import type { QualityReason } from '../api'
 import qualityReasons from '../shared/quality.json'
+import { getAgency } from '../agencies'
 
 const FILTERS = [
   { id: 'review', label: 'جديدة' },
@@ -36,6 +37,7 @@ export function StaffScreen() {
   }, [loadStaffQueue])
 
   const sector = SECTORS.find((s) => s.id === user?.sector)
+  const agency = getAgency(user?.agencyId)
   const list = filter === 'all' ? staffReports : staffReports.filter((r) => r.status === filter)
   const current = staffReports.find((r) => r.id === openId) ?? null
   const newCount = staffReports.filter((r) => r.status === 'review').length
@@ -84,7 +86,7 @@ export function StaffScreen() {
     <div className="screen">
       <ScreenHeader
         title="لوحة الموظف"
-        subtitle={sector ? `قطاع ${sector.name}` : ''}
+        subtitle={agency?.name ?? (sector ? `قطاع ${sector.name}` : '')}
         action={
           <button type="button" className="icon-btn icon-btn--light" onClick={() => loadStaffQueue()} aria-label="تحديث">
             <Icon name="refresh" size={18} />
@@ -94,10 +96,10 @@ export function StaffScreen() {
       />
 
       <div className="staff-head">
-        {sector ? <SectorMark sector={sector} size={44} /> : <span className="staff-head__avatar">{user?.name?.slice(0, 1)}</span>}
+        {agency ? <span className="staff-head__avatar"><Icon name="landmark" size={22} /></span> : sector ? <SectorMark sector={sector} size={44} /> : <span className="staff-head__avatar">{user?.name?.slice(0, 1)}</span>}
         <div>
           <strong>{user?.name}</strong>
-          <p><Icon name="shield-check" size={13} /> موظف حكومي · {sector?.name}</p>
+          <p><Icon name="shield-check" size={13} /> {agency ? `${t('طابور الجهة')}: ${agency.name}` : `موظف حكومي · ${sector?.name ?? ''}`}</p>
         </div>
         <div className="staff-head__count">
           <strong>{newCount}</strong>
@@ -168,6 +170,7 @@ export function StaffScreen() {
                 )}
                 <span className="report-card__text">
                   <span className="report-card__title">{r.title}</span>
+                  {agency && <span className="report-agency-name">{agency.name}</span>}
                   <span className="report-card__meta"><span className="queue-meta__name">{r.ownerName}</span><span className="queue-meta__time"><Icon name="clock" size={12} /> {timeAgo(r.createdAt)}</span></span>
                 </span>
               </div>
@@ -205,6 +208,7 @@ export function StaffScreen() {
 
               <div className="kv">
                 <div className="kv__row"><span>رقم البلاغ</span><strong>{current.code}</strong></div>
+                {agency && <div className="kv__row"><span>{t('الجهة')}</span><strong>{agency.name}</strong></div>}
                 <div className="kv__row"><span>المواطن</span><strong>{current.ownerName}</strong></div>
                 <div className="kv__row"><span>الهاتف</span><strong dir="ltr">{current.ownerPhone}</strong></div>
                 <div className="kv__row"><span>المكان</span><strong>{current.address}</strong></div>

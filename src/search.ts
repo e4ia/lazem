@@ -45,6 +45,7 @@ const PAGES: SearchResult[] = [
   { id: 'p-family', title: 'عيلتي', meta: 'ربط العيلة ومكانهم', icon: 'hands', to: '/family', kind: 'page' },
   { id: 'p-privacy', title: 'سياسة الخصوصية', meta: 'إيه اللي بنجمعه عنك ومين بيشوفه', icon: 'lock', to: '/privacy', kind: 'page' },
   { id: 'p-terms', title: 'الشروط والأحكام', meta: 'شروط استخدام التطبيق', icon: 'file', to: '/terms', kind: 'page' },
+  { id: 'p-agencies', title: 'دليل الجهات', meta: 'أرقام الجهات والخدمات في مصر', icon: 'phone', to: '/agencies', kind: 'page' },
   { id: 'p-ministries', title: 'مواقع الوزارات', meta: 'اللينك الرسمي لكل وزارة', icon: 'globe', to: '/ministries', kind: 'page' },
   { id: 'p-support', title: 'الدعم', meta: 'كلّم فريق الدعم', icon: 'hands', to: '/support', kind: 'page' },
   { id: 'p-notifications', title: 'الإشعارات', meta: 'كل التنبيهات في مكان واحد', icon: 'bell', to: '/notifications', kind: 'page' },
@@ -116,7 +117,7 @@ export function searchAll(query: string, reports: Report[]): SearchGroup[] {
   const emergency: SearchResult[] = EMERGENCY
     .filter((e) => matches(e.name, needle) || e.number.includes(needle))
     .map((e) => ({
-      id: 'e-' + e.number,
+      id: 'e-' + e.serviceId,
       title: e.name,
       meta: t('اتصال مباشر · {0}', { 0: e.number }),
       icon: e.icon,

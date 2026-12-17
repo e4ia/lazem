@@ -16,6 +16,7 @@ import { hashPasswordAsync } from './seed.js'
 import { SECTORS, EMERGENCY, REDEEM_OPTIONS, POINTS_TABLE, REPORT_POINTS } from './catalog.js'
 import { DEMO_MODE, ECONOMY, isDemoAccount, DEMO_IDENTITIES } from './shared.js'
 import { assessCase } from './case-helper.js'
+import { getAgency, canWorkReport } from './agencies.js'
 import { activeRestriction, nextQualityThreshold, qualityAction } from './report-quality.js'
 import { touristCredential, validFixturePhoto } from './tourist-enrollment.js'
 import { LANDMARKS, PLACES, EMBASSIES, ORIGINS, LANGUAGES, STAY_PLANS } from './tourist.js'
@@ -88,6 +89,7 @@ const publicUser = (u) => ({
   email: u.email,
   role: u.role,
   sector: u.sector,
+  agencyId: u.agencyId ?? null,
   governorate: u.governorate,
   points: u.points,
   station: u.station,
@@ -290,7 +292,7 @@ function findClusters(reports) {
   for (const seed of fresh) {
     if (used.has(seed.id)) continue
     const group = fresh.filter((r) => r.id === seed.id || (
-      r.sector === seed.sector && !used.has(r.id) && metersBetween(seed, r) <= CLUSTER_RADIUS_M
+      r.sector === seed.sector && (r.agencyId ?? null) === (seed.agencyId ?? null) && !used.has(r.id) && metersBetween(seed, r) <= CLUSTER_RADIUS_M
     ))
     if (group.length >= CLUSTER_MIN) {
       group.forEach((r) => used.add(r.id))
@@ -416,8 +418,29 @@ app.post('/api/auth/login', accountIpLimiter, loginLimiter, async (req, res, nex
 if (DEMO_MODE) app.post('/api/auth/demo', accountIpLimiter, (req, res) => {
   const asked = req.body?.role
   const role = ['citizen', 'staff', 'police', 'teacher', 'student', 'tourist', 'dev', 'support', 'committee'].includes(asked) ? asked : 'citizen'
+  const agencyId = req.body?.agencyId
+  if (agencyId != null) {
+    const agency = getAgency(agencyId)
+    if (role !== 'staff' || !agency) return res.status(400).json({ error: 'الجهة مش موجودة في الدليل.' })
+    const id = `demo_agency_${agencyId}`
+    let user = db.users.find((u) => u.id === id)
+    if (!user) {
+      user = {
+        id, role: 'staff', sector: agency.sector, agencyId, demoFixture: true,
+        name: 'موظف الجهة (تجريبي)', username: id, phone: '', email: '', nationalId: '',
+        points: 0, governorate: null, createdAt: new Date().toISOString(),
+      }
+      db.users.push(user)
+    }
+    if (!isDemoAccount(user) || user.role !== 'staff' || user.agencyId !== agencyId) {
+      return res.status(403).json({ error: 'حساب الجهة التجريبي مش متاح.' })
+    }
+    const restriction = activeRestriction(user)
+    if (restriction) return rejectRestricted(res, restriction)
+    return res.json({ token: newSession(user), user: publicUser(user) })
+  }
   const user = role === 'staff'
-    ? db.users.find((u) => u.role === 'staff' && u.sector === 'local')
+    ? db.users.find((u) => u.role === 'staff' && u.sector === 'local' && u.agencyId == null && isDemoAccount(u))
     : role === 'citizen'
       ? db.users.find((u) => u.id === 'u_citizen')
       : db.users.find((u) => u.role === role && isDemoAccount(u) && !u.touristIdDigest)
@@ -496,10 +519,15 @@ app.get('/api/bootstrap', auth, (req, res) => {
 // ---------- البلاغات ----------
 
 app.post('/api/reports', writeLimiter, auth, (req, res) => {
-  const { sector, category, severity, title, description, address, lat, lng, photo, helperAnswers } = req.body || {}
-  if (!SECTORS.some((s) => s.id === sector)) return res.status(400).json({ error: 'اختار القطاع المسؤول.' })
+  const { agencyId, category, severity, title, description, address, lat, lng, photo, helperAnswers } = req.body || {}
+  const agency = agencyId === undefined ? null : getAgency(agencyId)
+  if (agencyId !== undefined && !agency) return res.status(400).json({ error: 'الجهة مش موجودة في الدليل.' })
+  if (agency && !DEMO_MODE) return res.status(403).json({ error: 'البلاغات للجهات متاحة في النسخة التجريبية فقط.' })
+  const sector = agency ? agency.sector : req.body?.sector
+  if (!agency && !SECTORS.some((s) => s.id === sector)) return res.status(400).json({ error: 'اختار القطاع المسؤول.' })
   if (typeof title !== 'string' || title.trim().length < 5 || title.length > 70) return res.status(400).json({ error: 'اكتب عنوان واضح للبلاغ (5 حروف على الأقل).' })
   if (typeof category !== 'string' || !category || category.length > 40) return res.status(400).json({ error: 'اختار نوع المشكلة.' })
+  if (agency && category !== 'other' && !agency.services.includes(category)) return res.status(400).json({ error: 'نوع المشكلة مش تابع للجهة دي.' })
   if (!['low', 'mid', 'high'].includes(severity)) return res.status(400).json({ error: 'اختار درجة الخطر.' })
   if (typeof address !== 'string' || !address.trim()) return res.status(400).json({ error: 'الموقع مطلوب، جرّب تحديث الموقع.' })
 
@@ -518,7 +546,7 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
     if (String(photo).length > 4_000_000) return res.status(400).json({ error: 'الصورة كبيرة، جرّب صورة أصغر.' })
   }
 
-  const assessment = helperAnswers == null ? null : assessCase(sector, severity, helperAnswers)
+  const assessment = helperAnswers == null ? null : assessCase(agency ? 'agency' : sector, severity, helperAnswers)
   if (helperAnswers != null && !assessment) return res.status(400).json({ error: 'كمّل أسئلة مساعد الحالة أو امسح الإجابات وجرّب تاني.' })
   const seq = db.meta.nextReportNumber ?? (300 + db.reports.length)
   db.meta.nextReportNumber = seq + 1
@@ -527,6 +555,7 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
     code: `LZM-2026-0${seq}`,
     userId: req.user.id,
     sector,
+    ...(agency ? { agencyId } : {}),
     category,
     severity,
     title: title.trim(),
@@ -541,11 +570,11 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
     ...(assessment ? { caseHelper: { verdict: assessment.verdict, steps: assessment.steps, answers: helperAnswers.map((item) => item.id === 'other' ? { id: 'other', text: item.text.trim() } : { id: item.id }) } } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-    timeline: [{ status: 'review', at: new Date().toISOString(), note: 'تم استلام البلاغ' }],
+    timeline: [{ status: 'review', at: new Date().toISOString(), note: agency ? `تم استلام البلاغ في طابور ${agency.name}` : 'تم استلام البلاغ' }],
   }
   db.reports.push(report)
 
-  const sectorName = SECTORS.find((s) => s.id === sector)?.name
+  const sectorName = agency?.name ?? SECTORS.find((s) => s.id === sector)?.name
   notify(req.user.id, 'بلاغك وصل', 'بلاغ «{0}» وصل لجهة {1}. هتاخد {2} نقطة لما يتحل.', 'reports', { 0: report.title, 1: sectorName, 2: report.points })
   saveDb()
 
@@ -555,7 +584,7 @@ app.post('/api/reports', writeLimiter, auth, (req, res) => {
 // طابور الموظف: بلاغات القطاع بتاعه
 app.get('/api/staff/reports', auth, (req, res) => {
   if (req.user.role !== 'staff') return res.status(403).json({ error: 'الصفحة دي للموظفين الحكوميين بس.' })
-  const mine = db.reports.filter((r) => r.sector === req.user.sector)
+  const mine = db.reports.filter((r) => canWorkReport(req.user, r))
   const clusters = findClusters(mine)
   // كل بلاغ بيعرف هو جزء من مجموعة كام بلاغ
   const clusterOf = new Map()
@@ -572,7 +601,7 @@ app.patch('/api/reports/:id', auth, (req, res) => {
   if (req.user.role !== 'staff') return res.status(403).json({ error: 'الإجراء ده للموظفين بس.' })
   const report = db.reports.find((r) => r.id === req.params.id)
   if (!report) return res.status(404).json({ error: 'البلاغ غير موجود.' })
-  if (report.sector !== req.user.sector) return res.status(403).json({ error: 'البلاغ ده مش في قطاعك.' })
+  if (!canWorkReport(req.user, report)) return res.status(403).json({ error: 'البلاغ ده مش في طابورك.' })
 
   const { action, reason } = req.body || {}
   const note = typeof req.body?.note === 'string' ? req.body.note.trim() : ''
@@ -585,7 +614,7 @@ app.patch('/api/reports/:id', auth, (req, res) => {
     if (report.status !== 'review') return res.status(409).json({ error: 'البلاغ بالفعل جاري معالجته.' })
     report.status = 'processing'
     report.timeline.push({ status: 'processing', at, note: note || `تم استلام البلاغ من ${req.user.name}` })
-    notify(report.userId, 'بلاغك جاري معالجته', 'فريق {0} بدأ شغل على «{1}».', 'reports', { 0: SECTORS.find((s) => s.id === report.sector)?.name, 1: report.title }, { image: report.photo })
+    notify(report.userId, 'بلاغك جاري معالجته', 'فريق {0} بدأ شغل على «{1}».', 'reports', { 0: getAgency(report.agencyId)?.name ?? SECTORS.find((s) => s.id === report.sector)?.name, 1: report.title }, { image: report.photo })
   } else if (action === 'resolve') {
     report.status = 'resolved'
     report.timeline.push({ status: 'resolved', at, note: note || 'تم حل البلاغ في الموقع' })
@@ -634,7 +663,7 @@ app.post('/api/staff/clusters/resolve', auth, (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids : []
   if (!ids.length) return res.status(400).json({ error: 'مفيش بلاغات في المجموعة.' })
 
-  const sectorReports = db.reports.filter((r) => r.sector === req.user.sector)
+  const sectorReports = db.reports.filter((r) => canWorkReport(req.user, r))
   const requested = new Set(ids)
   const cluster = findClusters(sectorReports).find((c) => requested.size === c.reportIds.length && c.reportIds.every((id) => requested.has(id)))
   if (!cluster) return res.status(409).json({ error: 'المجموعة اتغيّرت. حدّث طابور البلاغات وجرّب تاني.' })
@@ -819,7 +848,7 @@ app.get('/api/dashboard', auth, (req, res) => {
   // الموظف الحكومي: نفس طابور البلاغات
   if (user.role !== 'staff') return res.json(base)
   const reports = db.reports
-    .filter((r) => r.sector === user.sector)
+    .filter((r) => canWorkReport(user, r))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((r) => reportFor(r, user))
   return res.json({

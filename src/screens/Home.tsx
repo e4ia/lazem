@@ -9,6 +9,7 @@ import { SECTORS, STATUS_LABEL } from '../data'
 import { EmergencyGrid } from '../components/Emergency'
 import { formatNum, timeAgo, useApp } from '../store'
 import { api, type AreaStats } from '../api'
+import { getAgency } from '../agencies'
 import { useEffect, useState } from 'react'
 import { t, useI18n } from '../i18n'
 
@@ -70,7 +71,7 @@ export function HomeScreen() {
             <span className="staff-banner__icon"><Icon name="briefcase" size={20} /></span>
             <span>
               <strong>{t('لوحة الموظف')}</strong>
-              <small>بلاغات {SECTORS.find((s) => s.id === user.sector)?.name} في طابور الانتظار</small>
+              <small>بلاغات {getAgency(user.agencyId)?.name ?? SECTORS.find((s) => s.id === user.sector)?.name} في طابور الانتظار</small>
             </span>
             <Icon name="chevron-left" size={18} />
           </Link>
@@ -94,7 +95,7 @@ export function HomeScreen() {
         <section className="section">
           <div className="section__head">
             <h2>{t('أرقام الطوارئ')}</h2>
-            <span className="section__hint">{t('دوسة واحدة = اتصال')}</span>
+            <Link className="link-more" to="/agencies">{t('دليل الجهات')}</Link>
           </div>
           <EmergencyGrid />
         </section>
@@ -195,7 +196,7 @@ export function HomeScreen() {
                 </span>
                 <span className="row__text">
                   <span className="row__title">{r.title}</span>
-                  <span className="row__meta">{r.code} · {timeAgo(r.createdAt)}</span>
+                  <span className="row__meta">{getAgency(r.agencyId)?.name ?? timeAgo(r.createdAt)} · <bdi>{r.code}</bdi></span>
                 </span>
                 <span className={'chip chip--' + r.status}>{t(STATUS_LABEL[r.status])}</span>
               </button>

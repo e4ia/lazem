@@ -9,6 +9,7 @@ import { LogoLockup } from '../components/Logo'
 import { useApp } from '../store'
 import { api, type DemoRole, type User } from '../api'
 import countryCodes from '../shared/country-codes.json'
+import { AGENCIES } from '../agencies'
 import { isValidEmail, isValidPhone, isValidUsername, parseNationalId } from '../nationalId'
 import { t } from '../i18n'
 
@@ -31,6 +32,7 @@ export function Auth() {
   const [mode, setMode] = useState<Mode>('login')
   const [nationalId, setNationalId] = useState('')
   const [demoEnabled, setDemoEnabled] = useState(false)
+  const [demoAgency, setDemoAgency] = useState('')
   const [touristEnabled, setTouristEnabled] = useState(false)
   const [foreignLogin, setForeignLogin] = useState(false)
   const [countryCode, setCountryCode] = useState('')
@@ -108,10 +110,10 @@ export function Auth() {
     }
   }
 
-  async function demo(role: DemoRole) {
+  async function demo(role: DemoRole, agencyId?: string) {
     setBusy(role)
     try {
-      await demoLogin(role)
+      await demoLogin(role, agencyId)
       // المواطن للرئيسية، وكل دور تاني على لوحته
       const target = role === 'citizen' ? '/home' : role === 'staff' ? '/staff' : `/dashboard/${role}`
       navigate(target, { replace: true })
@@ -317,6 +319,16 @@ export function Auth() {
               </button>
             ))}
           </div>
+          <details className="auth-agencies">
+            <summary>{t('تجربة طابور جهة')}</summary>
+            <div className="field"><label className="field__label" htmlFor="demo-agency">{t('الجهة')}</label><div className="field__box">
+              <select id="demo-agency" value={demoAgency} disabled={!!busy} onChange={(e) => setDemoAgency(e.target.value)}>
+                <option value="">{t('اختار الجهة')}</option>
+                {[...AGENCIES].sort((a, b) => a.name.localeCompare(b.name, 'ar')).map((agency) => <option key={agency.id} value={agency.id}>{agency.name}</option>)}
+              </select>
+            </div></div>
+            <button type="button" className="btn btn--soft btn--sm" disabled={!demoAgency || !!busy} onClick={() => demo('staff', demoAgency)}>{t('ادخل كموظف تجريبي للجهة')}</button>
+          </details>
         </div>}
 
         <p className="auth__terms">

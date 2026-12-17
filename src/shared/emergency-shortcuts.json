@@ -1,0 +1,6 @@
+[
+  { "serviceId": "ambulance", "name": "الإسعاف", "icon": "ambulance" },
+  { "serviceId": "police_emergency", "name": "النجدة", "icon": "police" },
+  { "serviceId": "fire_civil_protection", "name": "المطافئ", "icon": "fire" },
+  { "serviceId": "traffic_accidents", "name": "حوادث المرور", "icon": "road" }
+]

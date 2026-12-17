@@ -10,7 +10,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host",
     "start:api": "node server/index.js",
-    "test:batch": "node scripts/batch-check.mjs"
+    "test:batch": "node scripts/batch-check.mjs",
+    "test:agencies": "node scripts/agency-check.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",

@@ -1,3 +1,5 @@
+import hotlineRecords from './shared/egypt-hotlines.json'
+import quickDial from './shared/emergency-shortcuts.json'
 import economy from './shared/economy.json'
 
 // ثوابت الواجهة: القطاعات، أرقام الطوارئ، قواعد النقاط، وبنود القائمة.
@@ -112,13 +114,9 @@ export const LANDMARKS = [
 ]
 
 // أرقام الطوارئ الرسمية في مصر — الضغط بيفتح الاتصال
-export const EMERGENCY = [
-  { name: 'الإسعاف', number: '123', icon: 'ambulance' },
-  { name: 'النجدة', number: '122', icon: 'police' },
-  { name: 'المطافئ', number: '180', icon: 'fire' },
-  { name: 'الطرق السريعة', number: '136', icon: 'road' },
-]
-
+export const EMERGENCY = quickDial.flatMap((shortcut) =>
+  hotlineRecords.filter((line) => line.service_id === shortcut.serviceId && line.app_status === 'published' && /^\d{3,11}$/.test(line.number))
+    .map(({ number }) => ({ ...shortcut, number })))
 // أكواد المحافظات في الرقم القومي المصري
 export const GOVERNORATES: Record<string, string> = {
   '01': 'القاهرة', '02': 'الإسكندرية', '03': 'بورسعيد', '04': 'السويس',
